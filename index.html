@@ -395,10 +395,62 @@ function merge(into, from) {
   into.gymDraft ||= from.gymDraft;
   into.budgets = { ...from.budgets, ...into.budgets };
 }
-async function unlock(pass) {
+/* ---------- sesión mantenida ----------
+   Opcional. Guarda en IndexedDB la clave ya calculada (nunca la contraseña, y sin permitir extraerla) hasta una fecha.
+   SESSION solo contiene esa fecha: al borrarla, las demás pestañas se bloquean. */
+const SESSION = 'agendaPersonal.sesion', KEEPDAYS = 7;
+const inTerm = u => Number.isFinite(u) && u > Date.now() && u <= Date.now() + KEEPDAYS * 864e5;
+const keeping = () => inTerm(Number(stored(SESSION)));
+let sessionOps = Promise.resolve();   // en fila, para que guardar y borrar no se crucen
+function sessionStore(mode, fn) {
+  const run = () => new Promise((ok, no) => {
+    const q = indexedDB.open('agendaPersonal', 1);
+    q.onupgradeneeded = () => q.result.createObjectStore('sesion');
+    q.onerror = () => no(q.error);
+    q.onsuccess = () => {
+      const db = q.result; let t, x;
+      try { t = db.transaction('sesion', mode); x = fn(t.objectStore('sesion')); } catch (e) { db.close(); no(e); return; }
+      t.oncomplete = () => { db.close(); ok(x.result); };
+      t.onerror = t.onabort = () => { db.close(); no(t.error); };
+    };
+  });
+  const out = sessionOps.then(run); sessionOps = out.catch(() => {}); return out;
+}
+async function startSession() {
+  const v = vault, until = Date.now() + KEEPDAYS * 864e5;
+  try {
+    await sessionStore('readwrite', st => st.put({ ...v, until }, 'clave'));
+    if (!v || vault !== v) { endSession(); return false; }   // se bloqueó mientras tanto
+    localStorage.setItem(SESSION, until); return true;
+  } catch { endSession(); return false; }
+}
+function endSession() {
+  try { localStorage.removeItem(SESSION); } catch {}
+  return sessionStore('readwrite', st => st.delete('clave')).catch(() => {});
+}
+/* Abre la agenda con la sesión mantenida; si no se puede, pide la contraseña. */
+async function resume() {
+  const n = boots; $('header').replaceChildren(); $('main').replaceChildren(); banner();
+  let got = null;
+  try {
+    await chain;
+    const rec = await sessionStore('readonly', st => st.get('clave')), e = envelope(stored(VAULT));
+    if (rec && e && inTerm(rec.until) && rec.salt === e.salt) { const v = { key: rec.key, salt: rec.salt, rounds: rec.rounds }; got = { v, text: await unseal(v, e) }; }
+  } catch {}
+  if (n !== boots) return;
+  try { if (got && keeping()) { await enter(got); return; } } catch {}
+  if (n === boots) { vault = null; state = null; lockScreen(); }
+}
+async function unlock(pass, keep) {
   await chain;
   const e = envelope(stored(VAULT)); if (!e) { boot(); return ''; }
   const got = await openWith(pass, e); if (!got) return 'Contraseña incorrecta. Revisa las mayúsculas e inténtalo otra vez.';
+  await enter(got);
+  if (keep) { if (!await startSession() && state) toast('Este navegador no permite mantener la sesión. Te pedirá la contraseña cada vez.'); }
+  else if (stored(SESSION) != null) endSession();
+  return '';
+}
+async function enter(got) {
   const { data, bad } = clean(JSON.parse(got.text));
   vault = got.v; state = data; problem = bad ? 'No se pudieron leer ' + bad + ' anotaciones guardadas. Importa tu última copia si falta algo.' : '';
   /* Si quedó algo sin cifrar (por ejemplo, de una pestaña con la versión anterior), se incorpora y se borra. */
@@ -406,7 +458,7 @@ async function unlock(pass) {
   if (loose != null) {
     try { merge(state, clean(JSON.parse(loose)).data); saveSealed(); await chain; if (!problem) localStorage.removeItem(KEY); } catch {}
   }
-  lastUse = Date.now(); cur = today(); lastKey = ''; render(); return '';
+  lastUse = Date.now(); cur = today(); lastKey = ''; render();
 }
 async function setPassword(pass) {
   const v = await makeKey(pass); await chain;
@@ -414,27 +466,32 @@ async function setPassword(pass) {
   const text = JSON.stringify(state), out = await seal(v, text);
   if (await unseal(v, JSON.parse(out)) !== text) return 'No se pudo cifrar la agenda. No se ha cambiado nada.';
   try { localStorage.setItem(VAULT, out); } catch { return 'No hay espacio en el navegador para guardar la agenda cifrada. No se ha cambiado nada.'; }
-  vault = v; problem = ''; localStorage.removeItem(KEY); localStorage.removeItem(KEY + '.dañado'); return '';
+  vault = v; problem = ''; localStorage.removeItem(KEY); localStorage.removeItem(KEY + '.dañado');
+  if (keeping()) await startSession(); else endSession();   // la clave anterior ya no sirve
+  return '';
 }
 async function removePassword() {
   await chain;
   if (!state) return '';
   try { localStorage.setItem(KEY, JSON.stringify(state)); } catch { return 'No hay espacio en el navegador para hacer el cambio. La contraseña sigue activa.'; }
-  vault = null; localStorage.removeItem(VAULT); return '';
+  vault = null; localStorage.removeItem(VAULT); endSession(); return '';
 }
 /* Guarda lo pendiente y olvida la clave y los datos. Si no se pudo guardar, no bloquea para no perderlos. */
 async function lock() {
   if (!vault) return;
   await chain; if (!vault) return;
   if (problem === NOSAVE) { banner(); return; }
-  boot();
+  endSession(); boot();
 }
 /* Empieza de cero leyendo lo guardado: pide la contraseña si la hay. */
+let boots = 0;
 function boot() {
-  vault = null; state = null; problem = ''; pending = false;
+  boots++; vault = null; state = null; problem = ''; pending = false;
   clearTimeout(toastT); $('#toast').replaceChildren(); $('#toast').hidden = true; $('#tip').hidden = true;
   if (dlg.open) dlg.close(); dlg.replaceChildren();
-  if (stored(VAULT) != null) lockScreen(); else { load(); render(); }
+  if (stored(VAULT) == null) { load(); render(); }
+  else if (canSeal && keeping()) resume();
+  else { endSession(); lockScreen(); }   // borra también una clave que quedara al cerrar la página a medias
 }
 function change(fn, label) {
   if (!state) return;
@@ -975,15 +1032,17 @@ function lockScreen() {
     return;
   }
   $('main').replaceChildren(h('div', { class: 'sheet lock' }, h('h1', {}, 'Agenda bloqueada'),
-    form(async el => { const m = await unlock(el.pass.value); if (m) el.pass.select(); return m; },
-      passInput('pass', 'current-password', 'Contraseña'), showPass(), h('button', { class: 'btn main' }, 'Abrir')),
+    form(async el => { const m = await unlock(el.pass.value, el.keep.checked); if (m) el.pass.select(); return m; },
+      passInput('pass', 'current-password', 'Contraseña'), showPass(),
+      h('label', { class: 'small', style: { display: 'flex', gap: '8px', 'align-items': 'flex-start' } }, h('input', { type: 'checkbox', name: 'keep' }), h('span', {}, 'Mantener la sesión ' + KEEPDAYS + ' días en este dispositivo', h('span', { class: 'muted', style: { display: 'block' } }, 'Quien lo use desbloqueado podrá ver tu agenda.'))),
+      h('button', { class: 'btn main' }, 'Abrir')),
     h('button', { class: 'link', style: { 'justify-self': 'start' }, onclick: forgotDialog }, 'He olvidado la contraseña')));
   $('main [name=pass]').focus();
 }
 function forgotDialog() {
   open('Si no recuerdas la contraseña', form(el => {
     if (el.word.value.trim().toUpperCase() !== 'BORRAR') return 'Escribe BORRAR para confirmarlo.';
-    localStorage.removeItem(VAULT); localStorage.removeItem(KEY); boot();
+    localStorage.removeItem(VAULT); localStorage.removeItem(KEY); endSession(); boot();
   },
     h('p', {}, 'Nadie puede recuperarla ni leer los datos sin ella. Prueba antes otras contraseñas que uses.'),
     h('p', {}, 'Si no aparece, puedes borrar la agenda de este navegador y empezar de cero. Después podrás importar una copia de seguridad, si tienes una sin contraseña o recuerdas la suya.'),
@@ -993,7 +1052,10 @@ function forgotDialog() {
 function passDialog() {
   if (!canSeal) return open('Contraseña', h('p', {}, 'Este navegador no permite cifrar aquí. Abre la agenda desde su página web para poder usar contraseña.'), h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: close }, 'Cerrar')));
   if (vault) return open('Contraseña',
-    h('p', {}, 'Tu agenda está cifrada en este navegador. Se bloquea al cerrarla, al pulsar Bloquear y tras 10 minutos sin usarla.'),
+    h('p', {}, 'Tu agenda está cifrada en este navegador. ' + (keeping() ? 'La sesión se mantiene en este dispositivo hasta el ' + new Intl.DateTimeFormat('es', { dateStyle: 'long', timeStyle: 'short' }).format(Number(stored(SESSION))) + ' o hasta que pulses Bloquear.' : 'Se bloquea al cerrarla, al pulsar Bloquear y tras 10 minutos sin usarla.')),
+    h('div', { class: 'sect' }, h('h3', {}, 'Mantener la sesión'), h('p', { class: 'muted small' }, 'No te pedirá la contraseña durante ' + KEEPDAYS + ' días, pero quien use este dispositivo desbloqueado podrá ver tu agenda.'),
+      keeping() ? h('button', { class: 'btn', onclick: () => { endSession(); lastUse = Date.now(); passDialog(); toast('Volverá a pedir la contraseña.'); } }, 'Dejar de mantenerla')
+        : h('button', { class: 'btn', onclick: async () => { const y = await startSession(); if (!state) return; if (y) passDialog(); toast(y ? 'Sesión mantenida ' + KEEPDAYS + ' días.' : 'Este navegador no permite mantener la sesión.'); } }, 'Mantenerla ' + KEEPDAYS + ' días')),
     h('div', { class: 'sect' }, h('button', { class: 'btn', onclick: () => newPassDialog(true) }, 'Cambiar contraseña'), h('button', { class: 'btn danger', onclick: dropPassDialog }, 'Quitar contraseña')),
     h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: close }, 'Cerrar')));
   newPassDialog(false);
@@ -1079,6 +1141,7 @@ function keepNew(text, before) {
 let lastUse = Date.now();
 boot();
 addEventListener('storage', async ev => {
+  if (ev.key === SESSION && !ev.newValue) { if (vault) lock(); return; }   // se bloqueó en otra pestaña
   if (ev.key === VAULT) {
     const e = ev.newValue && envelope(ev.newValue);
     if (!e || (state && (!vault || e.salt !== vault.salt))) { boot(); return; }   // se puso, cambió o quitó la contraseña en otra pestaña
@@ -1091,7 +1154,7 @@ addEventListener('storage', async ev => {
   if (ev.key === KEY && ev.newValue) { const before = state; load(); try { keepNew(ev.newValue, before); } catch {} $('#toast').hidden = true; if (dlg.open) pending = true; else render(); }
 });
 /* Bloqueo tras un rato sin usarla. Se mira antes de contar la actividad, por si el equipo estuvo suspendido. */
-const idle = () => { if (vault && Date.now() - lastUse > IDLE) { lock(); return true; } return false; };
+const idle = () => { if (vault && !keeping() && (stored(SESSION) != null || Date.now() - lastUse > IDLE)) { lock(); return true; } return false; };
 for (const t of ['pointerdown', 'keydown', 'wheel', 'touchmove']) addEventListener(t, () => { if (!idle()) lastUse = Date.now(); }, { passive: true, capture: true });
 addEventListener('focus', idle); document.addEventListener('visibilitychange', idle); setInterval(idle, 15000);
 addEventListener('beforeunload', ev => { if (writing) ev.preventDefault(); });
