@@ -213,8 +213,12 @@ dialog.wide{width:min(740px,calc(100vw - 24px))}
   input:not([type=checkbox]):not([type=radio]),select,textarea{font-size:16px!important} /* evita el zoom de iPhone al escribir */
 }
 @media (max-width:900px){body,html{height:auto;min-height:100%}.week,.month{min-height:70vh}.week{max-height:78vh}}
-.lock{margin:auto;width:min(400px,100%);padding:26px;display:grid;gap:14px}.lock h1{font-size:23px}
-.lock .btn.main{width:100%;padding:10px}
+.lock{margin:auto;width:min(400px,100%);padding:28px;display:grid;gap:16px}.lock h1{font-size:23px}
+.lock .btn.main{width:100%;padding:11px}.lock form.f{gap:15px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px}.brand svg{width:34px;height:34px;flex:none}
+.chk{display:flex;gap:8px;align-items:flex-start;font-size:14px}.chk .muted{display:block;font-size:13px}
+.lockend{border-top:1px solid var(--line);padding-top:12px;display:grid;gap:4px;justify-items:start}
+header:empty{display:none}
 .warn{border:1px solid var(--red);border-radius:8px;padding:10px 12px}
 .nav-end{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
 @media print{header,.actions,.steps{display:none}}
@@ -424,6 +428,7 @@ async function openWithCode(code, rec, e) {
   try { const v = { key: await aesKey(unb64(got.text)), salt: e.salt, rounds: e.rounds }; return { v, text: await unseal(v, e) }; } catch { return null; }
 }
 function saveSealed() {
+  rememberUser();
   const v = vault, text = JSON.stringify(state); writing++;
   chain = chain.then(async () => {
     const out = await seal(v, text), now = envelope(stored(VAULT));
@@ -431,6 +436,12 @@ function saveSealed() {
     localStorage.setItem(VAULT, out); problem = '';
   }).catch(() => { problem = NOSAVE; }).finally(() => { writing--; banner(); });
 }
+/* ---------- usuario ----------
+   El nombre va en los datos. Con contraseña se apunta además en USER, sin cifrar, para enseñarlo en el inicio de sesión.
+   No protege nada por sí solo: lo que abre la agenda es la contraseña. NOUSER recuerda que se prefirió entrar sin usuario. */
+const USER = 'agendaPersonal.usuario', NOUSER = 'agendaPersonal.sinUsuario';
+const plainUser = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+function rememberUser() { try { if (vault && state?.name) localStorage.setItem(USER, state.name); else localStorage.removeItem(USER); } catch {} }
 /* Añade a into lo que solo está en from, sin tocar lo que ya tiene. */
 function merge(into, from) {
   for (const k of ['events', 'tasks', 'moves', 'goals', 'workouts']) { const ids = new Set(into[k].map(x => x.id)); into[k].push(...from[k].filter(x => !ids.has(x.id))); }
@@ -483,23 +494,26 @@ async function resume() {
   try { if (got && keeping()) { await enter(got); return; } } catch {}
   if (n === boots) { vault = null; state = null; lockScreen(); }
 }
-async function unlock(pass, keep) {
+async function unlock(user, pass, keep) {
   await chain;
   const e = envelope(stored(VAULT)); if (!e) { boot(); return ''; }
-  const got = await openWith(pass, e); if (!got) return 'Contraseña incorrecta. Revisa las mayúsculas e inténtalo otra vez.';
-  await enter(got);
+  const got = await openWith(pass, e), known = stored(USER);
+  if (!got || known && plainUser(known) !== plainUser(user)) return 'Usuario o contraseña incorrectos. Revísalos e inténtalo otra vez.';
+  await enter(got, user.trim());
   if (keep) { if (!await startSession() && state) toast('Este navegador no permite mantener la sesión. Te pedirá la contraseña cada vez.'); }
   else if (stored(SESSION) != null) endSession();
   return '';
 }
-async function enter(got) {
+async function enter(got, user) {
   const { data, bad } = clean(JSON.parse(got.text));
-  vault = got.v; state = data; problem = bad ? 'No se pudieron leer ' + bad + ' anotaciones guardadas. Importa tu última copia si falta algo.' : '';
+  const unnamed = !data.name && user; if (unnamed) data.name = user.slice(0, 40);   // agendas con contraseña de antes de tener usuario
+  vault = got.v; state = data; rememberUser(); problem = bad ? 'No se pudieron leer ' + bad + ' anotaciones guardadas. Importa tu última copia si falta algo.' : '';
   /* Si quedó algo sin cifrar (por ejemplo, de una pestaña con la versión anterior), se incorpora y se borra. */
   const loose = stored(KEY);
   if (loose != null) {
     try { merge(state, clean(JSON.parse(loose)).data); saveSealed(); await chain; if (!problem) localStorage.removeItem(KEY); } catch {}
   }
+  if (unnamed) save();
   lastUse = Date.now(); cur = today(); lastKey = ''; render(); askName();
 }
 async function setPassword(pass) {
@@ -508,7 +522,7 @@ async function setPassword(pass) {
   const text = JSON.stringify(state), out = await seal(v, text);
   if (await unseal(v, JSON.parse(out)) !== text) return 'No se pudo cifrar la agenda. No se ha cambiado nada.';
   try { localStorage.setItem(VAULT, out); } catch { return 'No hay espacio en el navegador para guardar la agenda cifrada. No se ha cambiado nada.'; }
-  vault = v; problem = ''; localStorage.removeItem(KEY); localStorage.removeItem(KEY + '.dañado');
+  vault = v; problem = ''; rememberUser(); localStorage.removeItem(KEY); localStorage.removeItem(KEY + '.dañado');
   if (keeping()) await startSession(); else endSession();   // la clave anterior ya no sirve
   return '';
 }
@@ -516,7 +530,7 @@ async function removePassword() {
   await chain;
   if (!state) return '';
   try { localStorage.setItem(KEY, JSON.stringify(state)); } catch { return 'No hay espacio en el navegador para hacer el cambio. La contraseña sigue activa.'; }
-  vault = null; localStorage.removeItem(VAULT); localStorage.removeItem(RECOVER); endSession(); return '';
+  vault = null; localStorage.removeItem(VAULT); localStorage.removeItem(RECOVER); rememberUser(); localStorage.setItem(NOUSER, '1'); endSession(); return '';
 }
 /* Guarda lo pendiente y olvida la clave y los datos. Si no se pudo guardar, no bloquea para no perderlos. */
 async function lock() {
@@ -526,12 +540,12 @@ async function lock() {
   endSession(); boot();
 }
 /* Empieza de cero leyendo lo guardado: pide la contraseña si la hay. */
-let boots = 0;
+let boots = 0, gate = false;   // gate: se está mostrando la pantalla de crear usuario
 function boot() {
-  boots++; vault = null; state = null; problem = ''; pending = false;
+  boots++; gate = false; vault = null; state = null; problem = ''; pending = false;
   clearTimeout(toastT); $('#toast').replaceChildren(); $('#toast').hidden = true; $('#tip').hidden = true;
   if (dlg.open) dlg.close(); dlg.replaceChildren();
-  if (stored(VAULT) == null) { load(); render(); askName(); }
+  if (stored(VAULT) == null) { load(); if (canSeal && !problem && stored(NOUSER) == null) signupScreen(); else { render(); askName(); } }
   else if (canSeal && keeping()) resume();
   else { endSession(); lockScreen(); }   // borra también una clave que quedara al cerrar la página a medias
 }
@@ -601,7 +615,7 @@ const isNow = () => view === 'dia' ? cur === today() : view === 'semana' ? monda
 
 function banner() { $('#banner').textContent = problem; $('#banner').hidden = !problem; }
 function render() {
-  if (!state) return;
+  if (!state || gate) return;
   const key = view + (view === 'dia' || view === 'semana'), sc = $('.scroll'), fin = $('.fin'), top = sc?.scrollTop, left = sc?.scrollLeft, ftop = fin?.scrollTop;
   const fk = document.activeElement?.dataset?.k, draft = $('[name=q]')?.value;
   const count = state.events.length + state.tasks.length + state.moves.length + state.goals.length + state.workouts.length;
@@ -612,8 +626,8 @@ function render() {
     h('nav', { 'aria-label': 'Vistas' }, Object.entries(VIEWS).map(([k, n]) => h('button', { 'data-k': 'v' + k, 'aria-current': k === view && 'page', onclick: () => go(k) }, n))),
     h('div', { class: 'nav-end' },
       h('button', { class: 'btn', 'data-k': 'copy', onclick: backupDialog, title: stale ? 'Conviene exportar una copia' : null }, 'Copia de seguridad', stale && h('span', { class: 'dot', role: 'img', 'aria-label': 'pendiente' })),
-      h('button', { class: 'btn', 'data-k': 'pass', onclick: passDialog, title: noCode ? 'Conviene crear un código de recuperación' : null }, 'Contraseña', noCode && h('span', { class: 'dot', role: 'img', 'aria-label': 'falta el código de recuperación' })),
-      vault && h('button', { class: 'btn', 'data-k': 'lock', onclick: lock }, 'Bloquear')));
+      h('button', { class: 'btn', 'data-k': 'pass', onclick: passDialog, title: noCode ? 'Conviene crear un código de recuperación' : null }, vault ? 'Contraseña' : 'Crear usuario', noCode && h('span', { class: 'dot', role: 'img', 'aria-label': 'falta el código de recuperación' })),
+      vault && h('button', { class: 'btn', 'data-k': 'lock', onclick: lock }, 'Cerrar sesión')));
   $('#tip').hidden = true;
   banner();
   const what = { dia: 'Día', semana: 'Semana' }[view] || 'Mes';
@@ -1114,10 +1128,11 @@ function weekDialog(draft) {
 const hello = () => { const n = new Date().getHours(); return n < 6 || n >= 21 ? 'Buenas noches' : n < 13 ? 'Buenos días' : 'Buenas tardes'; };
 function nameDialog() {
   open(state.name ? 'Tu nombre' : '¿Cómo te llamas?', form(el => {
-    const v = el.name.value.trim(); close(); change(() => state.name = v);
+    const v = el.name.value.trim(); if (!v && vault) return 'Escribe tu usuario: lo necesitas para iniciar sesión.';
+    close(); change(() => state.name = v);
   },
-    h('p', { class: 'muted' }, 'La agenda te saludará con este nombre. Se guarda solo en este dispositivo, con tus datos; no es una cuenta de internet.'),
-    fld('Nombre', h('input', { name: 'name', value: state.name || '', maxlength: 40, autocomplete: 'nickname', autofocus: true })), foot()));
+    h('p', { class: 'muted' }, (vault ? 'Es también tu usuario para iniciar sesión. ' : 'La agenda te saludará con este nombre. ') + 'Se guarda solo en este dispositivo, con tus datos; no es una cuenta de internet.'),
+    fld(vault ? 'Usuario' : 'Nombre', h('input', { name: 'name', value: state.name || '', maxlength: 40, autocomplete: 'nickname', autofocus: true })), foot()));
 }
 /* Lo pregunta una sola vez; después se puede poner desde la cabecera. */
 function askName() {
@@ -1187,13 +1202,47 @@ function lockScreen() {
     $('main').replaceChildren(h('div', { class: 'sheet lock' }, h('h1', {}, 'No se puede abrir la agenda'), h('p', {}, canSeal ? 'Los datos cifrados están dañados o son de una versión más nueva. Recarga la página; si sigue igual, borra la agenda e importa tu última copia.' : 'Este navegador no permite descifrar aquí. Ábrela con el navegador en el que pusiste la contraseña.'), canSeal && h('button', { class: 'link', onclick: forgotDialog }, 'Borrar la agenda')));
     return;
   }
-  $('main').replaceChildren(h('div', { class: 'sheet lock' }, h('h1', {}, 'Agenda bloqueada'),
-    form(async el => { const m = await unlock(el.pass.value, el.keep.checked); if (m) el.pass.select(); return m; },
-      passInput('pass', 'current-password', 'Contraseña'), showPass(),
-      h('label', { class: 'small', style: { display: 'flex', gap: '8px', 'align-items': 'flex-start' } }, h('input', { type: 'checkbox', name: 'keep' }), h('span', {}, 'Mantener la sesión ' + KEEPDAYS + ' días en este dispositivo', h('span', { class: 'muted', style: { display: 'block' } }, 'Quien lo use desbloqueado podrá ver tu agenda.'))),
-      h('button', { class: 'btn main' }, 'Abrir')),
-    h('button', { class: 'link', style: { 'justify-self': 'start' }, onclick: forgotDialog }, 'He olvidado la contraseña')));
-  $('main [name=pass]').focus();
+  const user = stored(USER) || '';
+  $('main').replaceChildren(h('div', { class: 'sheet lock' }, brand(), h('h1', {}, user ? 'Hola de nuevo, ' + user : 'Inicia sesión'),
+    form(async el => {
+      if (!el.user.value.trim()) return 'Escribe tu usuario.';
+      const m = await unlock(el.user.value, el.pass.value, el.keep.checked); if (m) el.pass.select(); return m; },
+      userInput(user), passInput('pass', 'current-password', 'Contraseña'), showPass(), keepBox(),
+      h('button', { class: 'btn main' }, 'Iniciar sesión')),
+    h('div', { class: 'lockend' }, h('button', { class: 'link', onclick: forgotDialog }, 'He olvidado mi contraseña'))));
+  $(user ? 'main [name=pass]' : 'main [name=user]').focus();
+}
+const brand = () => { const d = h('div', { class: 'brand' }); d.innerHTML = '<svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="26" height="24" rx="4" fill="none" stroke="var(--accent)" stroke-width="2.5"/><path d="M3 12h26" stroke="var(--red)" stroke-width="4"/></svg>'; d.append('Mi agenda'); return d; };
+const userInput = v => fld('Usuario', h('input', { name: 'user', value: v, maxlength: 40, autocomplete: 'username', autocapitalize: 'off', spellcheck: 'false' }));
+const keepBox = () => h('label', { class: 'chk' }, h('input', { type: 'checkbox', name: 'keep' }), h('span', {}, 'Mantener la sesión ' + KEEPDAYS + ' días', h('span', { class: 'muted' }, 'Quien use este dispositivo desbloqueado podrá ver tu agenda.')));
+/* Crea el usuario sobre los datos que ya haya. Devuelve un mensaje si no se pudo. */
+async function createUser(user, pass) {
+  const before = state.name; state.name = user;
+  const m = await setPassword(pass); if (m && state) state.name = before;
+  return m;
+}
+/* Primera vez, o agenda de antes sin contraseña: se crea el usuario o se entra sin él. */
+function signupScreen() {
+  gate = true; $('header').replaceChildren(); banner();
+  const has = state.events.length + state.tasks.length + state.moves.length + state.goals.length + state.workouts.length > 0 || !!state.gymDraft;
+  $('main').replaceChildren(h('div', { class: 'sheet lock' }, brand(), h('div', {}, h('h1', {}, 'Crea tu usuario'),
+      h('p', { class: 'muted', style: { 'margin-top': '6px' } }, has ? 'Tu agenda sigue aquí y no se pierde nada. A partir de ahora entrarás con tu usuario y tu contraseña.' : 'Con él entrarás en tu agenda. Se guarda cifrada en este dispositivo, no en internet.')),
+    form(async el => {
+      const user = el.user.value.trim(); if (!user) return 'Escribe un usuario.';
+      const bad = newPassError(el); if (bad) return bad;
+      const pass = el.p1.value, keep = el.keep.checked, m = await createUser(user, pass); if (m || !state) return m;
+      if (keep) await startSession();
+      if (!state) return;
+      gate = false; lastUse = Date.now(); lastKey = ''; render(); await showNewCode(pass, 'Usuario creado');
+    },
+      userInput(state.name || ''), passInput('p1', 'new-password', 'Contraseña'), h('p', { class: 'muted small' }, 'Mínimo ' + MINPASS + ' caracteres.'), passInput('p2', 'new-password', 'Repite la contraseña'), showPass(), keepBox(),
+      h('button', { class: 'btn main' }, 'Crear usuario')),
+    h('div', { class: 'lockend' }, h('button', { class: 'link', onclick: () => {
+      try { localStorage.setItem(NOUSER, '1'); } catch {}
+      const user = $('main [name=user]').value.trim().slice(0, 40); gate = false; lastKey = '';
+      change(() => state.name = user || state.name || '');
+    } }, 'Entrar sin usuario'), h('span', { class: 'muted small' }, 'Podrás crearlo después. Mientras tanto, cualquiera que use este navegador verá tu agenda.'))));
+  $('main [name=user]').focus();
 }
 function forgotDialog() {
   const e = envelope(stored(VAULT)), rec = e && canSeal && recoveryFor(e.salt);
@@ -1236,7 +1285,7 @@ function codeDialog() {
 function wipeDialog() {
   open('Si no recuerdas la contraseña', form(el => {
     if (el.word.value.trim().toUpperCase() !== 'BORRAR') return 'Escribe BORRAR para confirmarlo.';
-    localStorage.removeItem(VAULT); localStorage.removeItem(RECOVER); localStorage.removeItem(KEY); endSession(); boot();
+    localStorage.removeItem(VAULT); for (const k of [RECOVER, KEY, USER, NOUSER]) localStorage.removeItem(k); endSession(); boot();
   },
     h('p', {}, 'Sin la contraseña ni un código de recuperación, nadie puede leer los datos. Prueba antes otras contraseñas que uses.'),
     h('p', {}, 'Si no aparece, puedes borrar la agenda de este navegador y empezar de cero. Después podrás importar una copia de seguridad, si tienes una sin contraseña o conservas su contraseña o su código.'),
@@ -1247,9 +1296,9 @@ function passDialog() {
   if (!canSeal) return open('Contraseña', h('p', {}, 'Este navegador no permite cifrar aquí. Abre la agenda desde su página web para poder usar contraseña.'), h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: close }, 'Cerrar')));
   const rec = vault && recoveryFor(vault.salt);
   if (vault) return open('Contraseña',
-    h('p', {}, 'Tu agenda está cifrada en este navegador. ' + (keeping() ? 'La sesión se mantiene en este dispositivo hasta el ' + new Intl.DateTimeFormat('es', { dateStyle: 'long', timeStyle: 'short' }).format(Number(stored(SESSION))) + ' o hasta que pulses Bloquear.' : 'Se bloquea al cerrarla, al pulsar Bloquear y tras 10 minutos sin usarla.')),
+    h('p', {}, 'Tu agenda está cifrada en este navegador. ' + (keeping() ? 'La sesión se mantiene en este dispositivo hasta el ' + new Intl.DateTimeFormat('es', { dateStyle: 'long', timeStyle: 'short' }).format(Number(stored(SESSION))) + ' o hasta que cierres sesión.' : 'Se bloquea al cerrarla, al cerrar sesión y tras 10 minutos sin usarla.')),
     h('div', { class: 'sect' }, h('h3', {}, 'Mantener la sesión'), h('p', { class: 'muted small' }, 'No te pedirá la contraseña durante ' + KEEPDAYS + ' días, pero quien use este dispositivo desbloqueado podrá ver tu agenda.'),
-      keeping() ? h('button', { class: 'btn', onclick: () => { endSession(); lastUse = Date.now(); passDialog(); toast('Volverá a pedir la contraseña.'); } }, 'Dejar de mantenerla')
+      keeping() ? h('button', { class: 'btn', onclick: () => { endSession(); lastUse = Date.now(); passDialog(); toast('Volverá a pedirte que inicies sesión.'); } }, 'Dejar de mantenerla')
         : h('button', { class: 'btn', onclick: async () => { const y = await startSession(); if (!state) return; if (y) passDialog(); toast(y ? 'Sesión mantenida ' + KEEPDAYS + ' días.' : 'Este navegador no permite mantener la sesión.'); } }, 'Mantenerla ' + KEEPDAYS + ' días')),
     h('div', { class: 'sect' }, h('h3', {}, 'Código de recuperación'), h('p', { class: 'muted small' }, rec ? 'Tienes un código creado el ' + new Intl.DateTimeFormat('es', { dateStyle: 'long' }).format(rec.at || Date.now()) + '. Si no lo guardaste, crea otro.' : 'Todavía no tienes. Sin él, si olvidas la contraseña pierdes tus datos.'),
       h('button', { class: 'btn' + (rec ? '' : ' main'), onclick: codeDialog }, rec ? 'Crear otro código' : 'Crear código')),
@@ -1259,12 +1308,14 @@ function passDialog() {
 }
 function newPassDialog(changing) {
   const broken = !changing && stored(KEY + '.dañado');
-  open(changing ? 'Cambiar contraseña' : 'Poner contraseña', form(async el => {
+  open(changing ? 'Cambiar contraseña' : 'Crear usuario', form(async el => {
+    if (!changing && !el.user.value.trim()) return 'Escribe un usuario.';
     const bad = newPassError(el); if (bad) return bad;
-    const m = (changing && await checkCurrent(el.old.value)) || await setPassword(el.p1.value); if (m) return m;
-    render(); await showNewCode(el.p1.value, changing ? 'Contraseña cambiada' : 'Contraseña puesta');
+    const m = (changing && await checkCurrent(el.old.value)) || await (changing ? setPassword(el.p1.value) : createUser(el.user.value.trim(), el.p1.value)); if (m) return m;
+    render(); await showNewCode(el.p1.value, changing ? 'Contraseña cambiada' : 'Usuario creado');
   },
-    !changing && h('p', {}, 'Tus datos se guardarán cifrados en este navegador y hará falta esta contraseña para verlos. Las copias que exportes también irán cifradas.'),
+    !changing && h('p', {}, 'Tus datos se guardarán cifrados en este navegador y entrarás con tu usuario y tu contraseña. Las copias que exportes también irán cifradas.'),
+    !changing && userInput(state.name || ''),
     changing && passInput('old', 'current-password', 'Contraseña actual'),
     passInput('p1', 'new-password', changing ? 'Contraseña nueva' : 'Contraseña'),
     h('p', { class: 'muted small' }, 'Mínimo ' + MINPASS + ' caracteres. Lo más seguro y fácil de recordar son varias palabras sueltas.'),
@@ -1272,7 +1323,7 @@ function newPassDialog(changing) {
     h('p', { class: 'warn' }, h('b', {}, 'Después verás un código de recuperación. '), (changing ? 'El anterior dejará de servir. ' : '') + 'Guárdalo: si olvidas la contraseña y tampoco tienes el código, pierdes tus datos.'),
     h('p', { class: 'muted small' }, changing ? 'Las copias que ya exportaste se abren con la contraseña o el código que tenías entonces.' : 'Las copias que ya exportaste siguen sin cifrar: bórralas y exporta una nueva.'),
     broken && h('p', { class: 'small' }, 'Este navegador guarda además unos datos dañados sin cifrar, que se borrarán. ', h('button', { type: 'button', class: 'link', onclick: () => download(broken, 'agenda-datos-dañados.json') }, 'Descargarlos antes')),
-    foot(null, changing ? 'Cambiar' : 'Poner contraseña')));
+    foot(null, changing ? 'Cambiar' : 'Crear usuario')));
 }
 function dropPassDialog() {
   open('Quitar contraseña', form(async el => {
@@ -1306,7 +1357,7 @@ function backupDialog() {
   } });
   open('Copia de seguridad',
     h('p', {}, 'Tus datos se guardan solos en este navegador. Si borras sus datos de navegación o cambias de equipo, solo podrás recuperarlos con una copia.'),
-    h('div', { class: 'sect' }, h('h3', {}, 'Exportar'), h('p', { class: 'muted small' }, state.lastExport ? 'Última copia: ' + new Intl.DateTimeFormat('es', { dateStyle: 'long', timeStyle: 'short' }).format(state.lastExport) : 'Todavía no has hecho ninguna copia.'), h('p', { class: 'muted small' }, vault ? 'La copia irá cifrada: para abrirla hará falta tu contraseña de ahora' + (recoveryFor(vault.salt) ? ' o tu código de recuperación.' : '.') : 'La copia irá sin cifrar: quien tenga el archivo podrá leerla. Pon una contraseña para cifrarla.'), h('button', { class: 'btn main', onclick: exportCopy }, 'Exportar copia')),
+    h('div', { class: 'sect' }, h('h3', {}, 'Exportar'), h('p', { class: 'muted small' }, state.lastExport ? 'Última copia: ' + new Intl.DateTimeFormat('es', { dateStyle: 'long', timeStyle: 'short' }).format(state.lastExport) : 'Todavía no has hecho ninguna copia.'), h('p', { class: 'muted small' }, vault ? 'La copia irá cifrada: para abrirla hará falta tu contraseña de ahora' + (recoveryFor(vault.salt) ? ' o tu código de recuperación.' : '.') : 'La copia irá sin cifrar: quien tenga el archivo podrá leerla. Crea tu usuario para cifrarla.'), h('button', { class: 'btn main', onclick: exportCopy }, 'Exportar copia')),
     h('div', { class: 'sect' }, h('h3', {}, 'Importar'), h('p', { class: 'muted small' }, 'Elige un archivo exportado antes. Verás qué contiene antes de aplicarlo.'), file, err),
     h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: close }, 'Cerrar')));
 }
