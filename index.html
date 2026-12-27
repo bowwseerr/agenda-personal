@@ -181,6 +181,17 @@ form.f{display:grid;gap:13px}
 #toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--paper);border-radius:10px;padding:10px 16px;display:flex;gap:14px;align-items:center;z-index:40;max-width:calc(100vw - 24px)}
 #toast button{border:0;background:none;color:inherit;font-weight:700;text-decoration:underline;text-underline-offset:3px}
 
+dialog.wide{width:min(740px,calc(100vw - 24px))}
+.wk{display:grid;gap:12px}.blk{border:1px solid var(--line);border-radius:10px;padding:12px;display:grid;gap:10px}
+.btop{display:grid;grid-template-columns:minmax(0,1fr) 150px auto;gap:8px}
+.ln{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:center;border-top:1px solid var(--line2);padding-top:10px}
+.dd{display:flex;gap:4px;flex-wrap:wrap}.dd label{position:relative;border:1px solid var(--line);border-radius:8px;padding:7px 0;width:41px;text-align:center;font-size:13px;cursor:pointer}
+.dd input{position:absolute;inset:0;width:100%!important;height:100%!important;opacity:0;cursor:pointer}
+.dd label:has(:checked){background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+.dd label:has(:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+.hrs{display:flex;gap:6px;align-items:center}.hrs input{min-width:122px!important}
+.code{font:600 20px/1.5 ui-monospace,Consolas,monospace;text-align:center;background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:14px 8px;user-select:all;overflow-wrap:anywhere}
+.who{border:0;background:none;padding:6px 0;font-weight:700;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.who:hover{text-decoration:underline}
 @media (max-width:900px){
   .day{display:flex;flex-direction:column}.day .gridwrap{flex:none;height:62vh}.day .side{overflow:visible;flex:none}
   .fcols,.gcols{grid-template-columns:minmax(0,1fr)}
@@ -195,6 +206,10 @@ form.f{display:grid;gap:13px}
   .sum strong{font-size:21px}.sum>div{padding:13px 14px}
   .mgrid{grid-auto-rows:minmax(84px,1fr)}.mhead div{padding:8px 4px;text-align:center}.cell{padding:3px}.chip{padding:1px 3px;font-size:11px}
   .hide-s{display:none}
+  .who{width:100%;max-width:none;text-align:left;padding:2px 0}
+  .hrs input{min-width:0!important;padding-inline:7px!important}.hrs input::-webkit-calendar-picker-indicator{display:none}
+  .btop{grid-template-columns:minmax(0,1fr) auto}.btop select{grid-column:1/-1;grid-row:2}
+  .ln{grid-template-columns:minmax(0,1fr) auto}.ln .dd{grid-column:1/-1;display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}.dd label{width:auto}.code{font-size:17px}
   input:not([type=checkbox]):not([type=radio]),select,textarea{font-size:16px!important} /* evita el zoom de iPhone al escribir */
 }
 @media (max-width:900px){body,html{height:auto;min-height:100%}.week,.month{min-height:70vh}.week{max-height:78vh}}
@@ -288,7 +303,7 @@ const amountText = c => c == null ? '' : (c % 100 ? (c / 100).toFixed(2).replace
 
 /* ---------- datos ---------- */
 const KEY = 'agendaPersonal.v1';
-const blank = () => ({ app: 'agenda-personal', version: 1, events: [], tasks: [], moves: [], goals: [], workouts: [], gymDraft: null, budgets: {}, currency: guessCurrency(), lastExport: null });
+const blank = () => ({ app: 'agenda-personal', version: 1, events: [], tasks: [], moves: [], goals: [], workouts: [], gymDraft: null, name: null, budgets: {}, currency: guessCurrency(), lastExport: null });
 let state = null, problem = '';   // state es null mientras la agenda está bloqueada
 
 const okDate = s => typeof s === 'string' && /^\d{4}-\d\d-\d\d$/.test(s) && iso(parse(s)) === s;
@@ -330,6 +345,7 @@ function clean(raw) {
     items: (Array.isArray(d.items) ? d.items : []).map(x => ({ ex: str(x?.ex, 80), sets: (Array.isArray(x?.sets) ? x.sets : []).map(s => ({ kg: str(s?.kg, 12), reps: str(s?.reps, 12) })) })) };
   for (const [k, b] of Object.entries(raw.budgets || {})) if (/^\d{4}-(0[1-9]|1[0-2])$/.test(k) && b) out.budgets[k] = { limit: okCents(b.limit) ? b.limit : null, goal: okCents(b.goal) ? b.goal : null };
   if (Object.hasOwn(MONEDAS, raw.currency)) out.currency = raw.currency;
+  if (typeof raw.name === 'string') out.name = str(raw.name, 40).trim();   // null: todavía no se ha preguntado
   if (typeof raw.lastExport === 'number') out.lastExport = raw.lastExport;
   return { data: out, bad };
 }
@@ -355,8 +371,9 @@ function save() {
 
 /* ---------- contraseña y cifrado ----------
    Con contraseña, los datos se guardan solo cifrados (AES-GCM de 256 bits) en VAULT y se borra KEY.
-   La clave sale de la contraseña con PBKDF2 y no se guarda en ningún sitio: sin contraseña no hay forma de leerlos. */
-const VAULT = 'agendaPersonal.cifrado', ROUNDS = 600000, MINPASS = 8, IDLE = 10 * 60000;
+   La clave sale de la contraseña con PBKDF2 y no se guarda legible en ningún sitio. RECOVER, si existe, tiene esa clave
+   cifrada con el código de recuperación: sin contraseña ni código no hay forma de leer los datos. */
+const VAULT = 'agendaPersonal.cifrado', RECOVER = 'agendaPersonal.recuperacion', ROUNDS = 600000, MINPASS = 8, IDLE = 10 * 60000;
 const canSeal = !!(globalThis.crypto && crypto.subtle);
 let toastT, pending = false;     // pending: cambios hechos en otra pestaña mientras había un formulario abierto
 let vault = null;                 // { key, salt, rounds } con la agenda abierta; null si no hay contraseña
@@ -366,10 +383,13 @@ const unb64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
 const stored = k => { try { return localStorage.getItem(k); } catch { return null; } };
 const envelope = txt => { try { const e = JSON.parse(txt); return isSealed(e) ? e : null; } catch { return null; } };
 const isSealed = e => !!e && e.app === 'agenda-personal' && e.version === 2 && [e.salt, e.iv, e.data].every(x => typeof x === 'string') && Number.isInteger(e.rounds) && e.rounds >= 100000 && e.rounds <= 5000000;
+async function rawKey(pass, salt, rounds) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass.normalize('NFKC')), 'PBKDF2', false, ['deriveBits']);
+  return crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: unb64(salt), iterations: rounds }, base, 256);
+}
+const aesKey = raw => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
 async function makeKey(pass, salt = b64(crypto.getRandomValues(new Uint8Array(16))), rounds = ROUNDS) {
-  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass.normalize('NFKC')), 'PBKDF2', false, ['deriveKey']);
-  const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: unb64(salt), iterations: rounds }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-  return { key, salt, rounds };
+  return { key: await aesKey(await rawKey(pass, salt, rounds)), salt, rounds };
 }
 async function seal(v, text) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -380,6 +400,28 @@ async function unseal(v, e) { return new TextDecoder().decode(await crypto.subtl
 /* Abre un contenido cifrado con una contraseña. Devuelve null si no es la correcta. */
 async function openWith(pass, e) {
   try { const v = await makeKey(pass, e.salt, e.rounds); return { v, text: await unseal(v, e) }; } catch { return null; }
+}
+/* ---------- código de recuperación ----------
+   20 caracteres al azar (100 bits). Va en su propia clave para que una pestaña con la versión anterior no lo borre al guardar;
+   of dice a qué contraseña pertenece: al cambiarla, el código anterior deja de valer. Las copias cifradas lo llevan en rec. */
+const ABC = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const newCode = () => [...crypto.getRandomValues(new Uint8Array(20))].map((n, i) => (i && i % 5 === 0 ? '-' : '') + ABC[n % 32]).join('');
+const plainCode = t => t.toUpperCase().replace(/[^0-9A-Z]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+const recoveryFor = salt => { const r = envelope(stored(RECOVER)); return r && r.of === salt ? r : null; };
+/* Crea y activa un código. Devuelve null si la contraseña no es la actual. */
+async function createCode(pass) {
+  await chain;
+  const e = envelope(stored(VAULT)); if (!e) return null;
+  const raw = await rawKey(pass, e.salt, e.rounds);
+  try { await unseal({ key: await aesKey(raw) }, e); } catch { return null; }
+  const code = newCode(), rec = JSON.parse(await seal(await makeKey(plainCode(code)), b64(raw)));
+  localStorage.setItem(RECOVER, JSON.stringify({ ...rec, of: e.salt, at: Date.now() }));
+  return code;
+}
+/* Abre un contenido cifrado con el código de recuperación que le corresponde. */
+async function openWithCode(code, rec, e) {
+  const got = isSealed(rec) && rec.of === e.salt && plainCode(code).length === 20 && await openWith(plainCode(code), rec); if (!got) return null;
+  try { const v = { key: await aesKey(unb64(got.text)), salt: e.salt, rounds: e.rounds }; return { v, text: await unseal(v, e) }; } catch { return null; }
 }
 function saveSealed() {
   const v = vault, text = JSON.stringify(state); writing++;
@@ -392,7 +434,7 @@ function saveSealed() {
 /* Añade a into lo que solo está en from, sin tocar lo que ya tiene. */
 function merge(into, from) {
   for (const k of ['events', 'tasks', 'moves', 'goals', 'workouts']) { const ids = new Set(into[k].map(x => x.id)); into[k].push(...from[k].filter(x => !ids.has(x.id))); }
-  into.gymDraft ||= from.gymDraft;
+  into.gymDraft ||= from.gymDraft; into.name ||= from.name;
   into.budgets = { ...from.budgets, ...into.budgets };
 }
 /* ---------- sesión mantenida ----------
@@ -458,7 +500,7 @@ async function enter(got) {
   if (loose != null) {
     try { merge(state, clean(JSON.parse(loose)).data); saveSealed(); await chain; if (!problem) localStorage.removeItem(KEY); } catch {}
   }
-  lastUse = Date.now(); cur = today(); lastKey = ''; render();
+  lastUse = Date.now(); cur = today(); lastKey = ''; render(); askName();
 }
 async function setPassword(pass) {
   const v = await makeKey(pass); await chain;
@@ -474,7 +516,7 @@ async function removePassword() {
   await chain;
   if (!state) return '';
   try { localStorage.setItem(KEY, JSON.stringify(state)); } catch { return 'No hay espacio en el navegador para hacer el cambio. La contraseña sigue activa.'; }
-  vault = null; localStorage.removeItem(VAULT); endSession(); return '';
+  vault = null; localStorage.removeItem(VAULT); localStorage.removeItem(RECOVER); endSession(); return '';
 }
 /* Guarda lo pendiente y olvida la clave y los datos. Si no se pudo guardar, no bloquea para no perderlos. */
 async function lock() {
@@ -489,7 +531,7 @@ function boot() {
   boots++; vault = null; state = null; problem = ''; pending = false;
   clearTimeout(toastT); $('#toast').replaceChildren(); $('#toast').hidden = true; $('#tip').hidden = true;
   if (dlg.open) dlg.close(); dlg.replaceChildren();
-  if (stored(VAULT) == null) { load(); render(); }
+  if (stored(VAULT) == null) { load(); render(); askName(); }
   else if (canSeal && keeping()) resume();
   else { endSession(); lockScreen(); }   // borra también una clave que quedara al cerrar la página a medias
 }
@@ -564,11 +606,13 @@ function render() {
   const fk = document.activeElement?.dataset?.k, draft = $('[name=q]')?.value;
   const count = state.events.length + state.tasks.length + state.moves.length + state.goals.length + state.workouts.length;
   const stale = count > 0 && (!state.lastExport || Date.now() - state.lastExport > 14 * 864e5);
+  const noCode = vault && !recoveryFor(vault.salt);
   $('header').replaceChildren(
+    h('button', { class: 'who', 'data-k': 'who', title: state.name ? 'Cambiar nombre' : null, onclick: nameDialog }, state.name ? hello() + ', ' + state.name : 'Pon tu nombre'),
     h('nav', { 'aria-label': 'Vistas' }, Object.entries(VIEWS).map(([k, n]) => h('button', { 'data-k': 'v' + k, 'aria-current': k === view && 'page', onclick: () => go(k) }, n))),
     h('div', { class: 'nav-end' },
       h('button', { class: 'btn', 'data-k': 'copy', onclick: backupDialog, title: stale ? 'Conviene exportar una copia' : null }, 'Copia de seguridad', stale && h('span', { class: 'dot', role: 'img', 'aria-label': 'pendiente' })),
-      h('button', { class: 'btn', 'data-k': 'pass', onclick: passDialog }, 'Contraseña'),
+      h('button', { class: 'btn', 'data-k': 'pass', onclick: passDialog, title: noCode ? 'Conviene crear un código de recuperación' : null }, 'Contraseña', noCode && h('span', { class: 'dot', role: 'img', 'aria-label': 'falta el código de recuperación' })),
       vault && h('button', { class: 'btn', 'data-k': 'lock', onclick: lock }, 'Bloquear')));
   $('#tip').hidden = true;
   banner();
@@ -584,7 +628,7 @@ function render() {
         ? h('button', { class: 'btn main', 'data-k': 'nw', onclick: () => workoutDialog() }, state.gymDraft ? 'Seguir entrenamiento' : 'Apuntar entrenamiento')
         : view === 'dinero'
         ? [h('button', { class: 'btn', 'data-k': 'goal', onclick: budgetDialog }, 'Límite y meta'), h('button', { class: 'btn main', 'data-k': 'nm', onclick: () => moveDialog() }, 'Anotar movimiento')]
-        : [h('button', { class: 'btn', 'data-k': 'nt', onclick: () => taskDialog(null, defDate()) }, 'Nueva tarea'), h('button', { class: 'btn main', 'data-k': 'ne', onclick: () => eventDialog(null, defDate()) }, 'Nuevo horario')])),
+        : [h('button', { class: 'btn', 'data-k': 'wk', onclick: () => weekDialog() }, 'Organizar semana'), h('button', { class: 'btn', 'data-k': 'nt', onclick: () => taskDialog(null, defDate()) }, 'Nueva tarea'), h('button', { class: 'btn main', 'data-k': 'ne', onclick: () => eventDialog(null, defDate()) }, 'Nuevo horario')])),
     { dia: dayView, semana: weekView, mes: monthView, dinero: moneyView, objetivos: goalsView, gimnasio: gymView }[view]());
   const ns = $('.scroll');
   if (ns) {
@@ -909,7 +953,7 @@ function workoutDialog(w, from) {
 
 /* ---------- formularios ---------- */
 const dlg = $('#dlg');
-function open(titleText, ...body) { $('#tip').hidden = true; dlg.replaceChildren(h('h2', { id: 'dt' }, titleText), ...body.filter(Boolean)); dlg.setAttribute('aria-labelledby', 'dt'); if (!dlg.open) dlg.showModal(); }
+function open(titleText, ...body) { dlg.className = ''; $('#tip').hidden = true; dlg.replaceChildren(h('h2', { id: 'dt' }, titleText), ...body.filter(Boolean)); dlg.setAttribute('aria-labelledby', 'dt'); if (!dlg.open) dlg.showModal(); }
 const close = () => dlg.close();
 const fld = (label, el) => h('label', { class: 'fld' }, label, el);
 const sel = (name, map, v, on) => h('select', { name, onchange: on }, Object.entries(map).map(([k, n]) => h('option', { value: k, selected: k === v }, n)));
@@ -968,6 +1012,118 @@ function eventDialog(e, occ, start) {
     fld('Notas (opcional)', h('textarea', { name: 'notes', rows: 2, maxlength: 5000, value: e.notes })),
     foot(!isNew && remove));
   sync(); open(isNew ? 'Nuevo horario' : 'Editar horario', f);
+}
+/* ---------- semana entera ----------
+   Edita juntos todos los horarios que se repiten por semanas. Lo que cambia o se quita vale desde la fecha elegida:
+   las semanas anteriores se quedan como estaban. */
+const daysOf = e => e.rep === 'dia' ? [0, 1, 2, 3, 4, 5, 6] : e.rep === 'semana' ? [...e.days].sort() : [];
+function weekBlocks(from) {
+  const map = new Map();
+  const list = state.events.filter(e => daysOf(e).length && !(e.until && e.until < from)).sort((a, b) => daysOf(a)[0] - daysOf(b)[0] || a.start.localeCompare(b.start));
+  for (const e of list) {
+    const k = e.cat + '|' + e.title; if (!map.has(k)) map.set(k, { title: e.title, cat: e.cat, lines: [] });
+    map.get(k).lines.push({ id: e.id, days: daysOf(e), start: e.start, end: e.end });
+  }
+  return [...map.values()];
+}
+/* Horarios que coinciden en la semana tipo, contando los que pasan de medianoche. */
+function clashes(blocks) {
+  const segs = blocks.flatMap(b => b.lines.filter(l => okTime(l.start) && okTime(l.end) && l.start !== l.end).flatMap(l => l.days.map(d => { const s = d * 1440 + mins(l.start); return { t: b.title || 'Sin nombre', d, s, f: s + (mins(l.end) - mins(l.start) + 1440) % 1440 }; })));
+  const out = new Set();
+  segs.forEach((a, i) => segs.slice(i + 1).forEach(b => { for (const w of [-10080, 0, 10080]) if (a.s < b.f + w && b.s + w < a.f) out.add(a.t + ' y ' + b.t + ' (' + DIAS[b.d] + ')'); }));
+  return [...out];
+}
+function weekDialog(draft) {
+  const thisWeek = monday(today()), from0 = draft?.from || (view === 'semana' && monday(cur) > thisWeek ? monday(cur) : thisWeek);
+  const orig = weekBlocks(from0).flatMap(b => b.lines.map(l => l.id)), known = draft?.known || orig;
+  let saved = false;
+  const box = h('div', { class: 'wk' }), note = h('p', { class: 'small muted', 'aria-live': 'polite' });
+  const line = l => {
+    const el = h('div', { class: 'ln', 'data-id': l.id },
+      h('div', { class: 'dd', role: 'group', 'aria-label': 'Días' }, D3.map((d, i) => h('label', {}, h('input', { type: 'checkbox', value: String(i), checked: l.days.includes(i), 'aria-label': DIAS[i] }), d))),
+      h('div', { class: 'hrs' }, h('input', { type: 'time', class: 's', value: l.start, 'aria-label': 'Desde' }), 'a', h('input', { type: 'time', class: 'e', value: l.end, 'aria-label': 'Hasta' })),
+      h('button', { type: 'button', class: 'btn', 'aria-label': 'Quitar estas horas', title: 'Quitar estas horas', onclick: () => { const b = el.parentElement; el.remove(); if (!b.querySelector('.ln')) b.parentElement.remove(); check(); } }, '×'));
+    return el;
+  };
+  const empty = () => ({ days: [], start: '', end: '' });
+  const block = b => {
+    const lines = h('div', { style: { display: 'grid', gap: '10px' } }, b.lines.map(line));
+    const el = h('div', { class: 'blk' },
+      h('div', { class: 'btop' }, h('input', { class: 't', value: b.title, maxlength: 200, placeholder: 'Trabajo, clase, gimnasio…', 'aria-label': 'Nombre', autocomplete: 'off' }), h('select', { 'aria-label': 'Categoría' }, Object.entries(CATS).map(([k, n]) => h('option', { value: k, selected: k === b.cat }, n))),
+        h('button', { type: 'button', class: 'btn danger', onclick: () => { el.remove(); check(); } }, 'Quitar')),
+      lines, h('button', { type: 'button', class: 'link', style: { 'justify-self': 'start' }, onclick: () => { const l = line(empty()); lines.append(l); l.querySelector('input').focus(); } }, 'Añadir otras horas'));
+    return el;
+  };
+  const read = () => [...box.children].map(b => ({ title: b.querySelector('.t').value.trim(), cat: b.querySelector('select').value,
+    lines: [...b.querySelectorAll('.ln')].map(l => ({ id: l.dataset.id, days: [...l.querySelectorAll('.dd :checked')].map(c => Number(c.value)), start: l.querySelector('.s').value, end: l.querySelector('.e').value })) }));
+  const blankBlock = b => !b.title && b.lines.every(l => !l.id && !l.days.length && !l.start && !l.end);
+  function check() {
+    const c = clashes(read());
+    note.textContent = c.length ? 'Coinciden a la misma hora: ' + c.slice(0, 3).join(', ') + (c.length > 3 ? ' y ' + (c.length - 3) + ' más' : '') + '. Puedes guardarlo igual.' : '';
+  }
+  const add = () => { const b = block({ title: '', cat: 'trabajo', lines: [empty()] }); box.append(b); b.querySelector('.t').focus(); };
+  const blocks = draft?.blocks || weekBlocks(from0);
+  box.append(...(blocks.length ? blocks : [{ title: '', cat: 'trabajo', lines: [empty()] }]).map(block));
+  const f = form(el => {
+    const from = el.from.value, rows = read().filter(b => !blankBlock(b));
+    if (!okDate(from)) return 'Elige desde qué fecha se aplica.';
+    for (const b of rows) {
+      if (!b.title) return 'Hay un horario sin nombre.';
+      for (const l of b.lines) {
+        if (!l.days.length) return 'Elige los días de «' + b.title + '».';
+        if (!okTime(l.start) || !okTime(l.end)) return 'Indica la hora de inicio y la de fin de «' + b.title + '».';
+        if (l.start === l.end) return 'En «' + b.title + '», la hora de fin debe ser distinta de la de inicio.';
+      }
+    }
+    if (!rows.length && !known.length) return 'Añade al menos un horario.';
+    saved = true; close(); if (view === 'dia' || view === 'semana') cur = cur < from ? from : cur;
+    change(() => {
+      const kept = new Set();
+      const stop = x => { if (x.date >= from) state.events = state.events.filter(y => y !== x); else if (!x.until || x.until >= from) x.until = addDays(from, -1); };
+      for (const b of rows) for (const l of b.lines) {
+        const x = l.id && state.events.find(y => y.id === l.id), v = { title: b.title, cat: b.cat, start: l.start, end: l.end, rep: 'semana', days: l.days };
+        if (!x) { state.events.push({ id: uid(), date: from, notes: '', until: '', skip: [], ...v }); continue; }
+        kept.add(x.id);
+        if (x.title === v.title && x.cat === v.cat && x.start === v.start && x.end === v.end && String(daysOf(x)) === String(v.days)) continue;
+        if (x.date >= from) { Object.assign(x, v); continue; }
+        if (x.until && x.until < from) continue;
+        state.events.push({ ...x, ...v, id: uid(), date: from, skip: x.skip.filter(d => d >= from) }); stop(x);
+      }
+      for (const id of known) if (!kept.has(id)) { const x = state.events.find(y => y.id === id); if (x) stop(x); }
+    }, 'Semana guardada');
+  },
+    h('p', { class: 'muted' }, 'Pon aquí todos tus horarios de una semana normal. Se colocan a la vez en el calendario y se repiten cada semana.'),
+    box, h('button', { type: 'button', class: 'btn', style: { 'justify-self': 'start' }, onclick: add }, 'Añadir horario'), note,
+    fld('Se aplica desde', h('input', { type: 'date', name: 'from', value: from0 })),
+    h('p', { class: 'small muted' }, 'Lo que cambies o quites se mantiene igual antes de esa fecha. Si la hora de fin es menor que la de inicio, termina al día siguiente.'),
+    foot(null, 'Guardar semana'));
+  f.addEventListener('input', check);
+  f.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.tagName === 'INPUT') ev.preventDefault(); });
+  open('Organizar semana', f); dlg.classList.add('wide'); check();
+  const start = JSON.stringify([read(), from0]);
+  if (!blocks.length) box.querySelector('.t').focus();
+  /* Cerrar sin guardar (Escape o Cancelar) no pierde lo escrito: se puede recuperar desde el aviso. */
+  dlg.addEventListener('close', () => {
+    if (saved || !state) return;
+    const left = { from: f.elements.from.value, blocks: read(), known };
+    if (draft || JSON.stringify([left.blocks, left.from]) !== start) toast('Semana cerrada sin guardar', () => { if (state) weekDialog(left); });
+  }, { once: true });
+}
+
+/* ---------- nombre ---------- */
+const hello = () => { const n = new Date().getHours(); return n < 6 || n >= 21 ? 'Buenas noches' : n < 13 ? 'Buenos días' : 'Buenas tardes'; };
+function nameDialog() {
+  open(state.name ? 'Tu nombre' : '¿Cómo te llamas?', form(el => {
+    const v = el.name.value.trim(); close(); change(() => state.name = v);
+  },
+    h('p', { class: 'muted' }, 'La agenda te saludará con este nombre. Se guarda solo en este dispositivo, con tus datos; no es una cuenta de internet.'),
+    fld('Nombre', h('input', { name: 'name', value: state.name || '', maxlength: 40, autocomplete: 'nickname', autofocus: true })), foot()));
+}
+/* Lo pregunta una sola vez; después se puede poner desde la cabecera. */
+function askName() {
+  if (!state || state.name != null || dlg.open) return;
+  nameDialog();
+  dlg.addEventListener('close', () => { if (state && state.name == null) { state.name = ''; save(); } }, { once: true });
 }
 function taskDialog(t, date) {
   open(t ? 'Editar tarea' : 'Nueva tarea', form(el => {
@@ -1040,22 +1196,63 @@ function lockScreen() {
   $('main [name=pass]').focus();
 }
 function forgotDialog() {
+  const e = envelope(stored(VAULT)), rec = e && canSeal && recoveryFor(e.salt);
+  if (!rec) return wipeDialog();
+  open('Recuperar la agenda', form(async el => {
+    const bad = newPassError(el); if (bad) return bad;
+    await chain; const now = envelope(stored(VAULT)), got = now && await openWithCode(el.code.value, recoveryFor(now.salt), now);
+    if (!got) return 'El código no es correcto. Revísalo e inténtalo otra vez.';
+    const pass = el.p1.value; await enter(got);
+    const m = await setPassword(pass); if (m) return m;
+    render(); await showNewCode(pass, 'Contraseña cambiada');
+  },
+    h('p', {}, 'Escribe tu código de recuperación y elige una contraseña nueva. Tus datos se conservan.'),
+    fld('Código de recuperación', h('input', { name: 'code', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', maxlength: 60, placeholder: 'XXXXX-XXXXX-XXXXX-XXXXX' })),
+    passInput('p1', 'new-password', 'Contraseña nueva'), h('p', { class: 'muted small' }, 'Mínimo ' + MINPASS + ' caracteres.'), passInput('p2', 'new-password', 'Repite la contraseña'), showPass(),
+    h('button', { type: 'button', class: 'link', style: { 'justify-self': 'start' }, onclick: wipeDialog }, 'No tengo el código'),
+    foot(null, 'Cambiar contraseña')));
+}
+/* Crea un código y lo enseña. La contraseña ya está puesta, así que un fallo aquí solo deja la agenda sin código. */
+async function showNewCode(pass, titleText) {
+  let code = null; try { code = await createCode(pass); } catch {}
+  if (!state) return;
+  render();
+  if (!code) { close(); toast('No se pudo crear el código de recuperación. Inténtalo desde Contraseña.'); return; }
+  const copy = h('button', { class: 'btn', onclick: async () => { try { await navigator.clipboard.writeText(code); copy.textContent = 'Copiado'; } catch { getSelection().selectAllChildren(out); copy.textContent = 'Selecciónalo y cópialo'; } } }, 'Copiar');
+  const out = h('p', { class: 'code' }, code);
+  open(titleText, h('div', { class: 'f', style: { display: 'grid', gap: '13px' } },
+    h('p', {}, 'Este es tu código de recuperación. Si olvidas la contraseña, con él podrás poner otra sin perder tus datos.'), out,
+    h('div', { class: 'opts' }, copy, h('button', { class: 'btn', onclick: () => download('Código de recuperación de Mi agenda\n\n' + code + '\n\nCreado el ' + fmt(today(), { dateStyle: 'long' }) + '. Si cambias la contraseña o creas otro código, este deja de servir.\n', 'agenda-codigo-recuperacion.txt', 'text/plain') }, 'Descargar')),
+    h('p', { class: 'warn' }, h('b', {}, 'Guárdalo ahora, fuera de este dispositivo. '), 'No se vuelve a mostrar, y quien lo tenga puede abrir tu agenda. Sin la contraseña ni el código, tus datos no se pueden recuperar.'),
+    h('div', { class: 'foot' }, h('button', { class: 'btn main', onclick: close }, 'Ya lo he guardado'))));
+}
+function codeDialog() {
+  const has = recoveryFor(vault.salt);
+  open('Código de recuperación', form(async el => {
+    const m = await checkCurrent(el.old.value); if (m) return m;
+    await showNewCode(el.old.value, 'Código de recuperación');
+  }, h('p', {}, has ? 'Se creará un código nuevo y el anterior dejará de servir en esta agenda.' : 'Te servirá para poner otra contraseña si olvidas la tuya, sin perder los datos.'), passInput('old', 'current-password', 'Contraseña actual'), showPass(), foot(null, 'Crear código')));
+}
+function wipeDialog() {
   open('Si no recuerdas la contraseña', form(el => {
     if (el.word.value.trim().toUpperCase() !== 'BORRAR') return 'Escribe BORRAR para confirmarlo.';
-    localStorage.removeItem(VAULT); localStorage.removeItem(KEY); endSession(); boot();
+    localStorage.removeItem(VAULT); localStorage.removeItem(RECOVER); localStorage.removeItem(KEY); endSession(); boot();
   },
-    h('p', {}, 'Nadie puede recuperarla ni leer los datos sin ella. Prueba antes otras contraseñas que uses.'),
-    h('p', {}, 'Si no aparece, puedes borrar la agenda de este navegador y empezar de cero. Después podrás importar una copia de seguridad, si tienes una sin contraseña o recuerdas la suya.'),
+    h('p', {}, 'Sin la contraseña ni un código de recuperación, nadie puede leer los datos. Prueba antes otras contraseñas que uses.'),
+    h('p', {}, 'Si no aparece, puedes borrar la agenda de este navegador y empezar de cero. Después podrás importar una copia de seguridad, si tienes una sin contraseña o conservas su contraseña o su código.'),
     fld('Para borrar todo, escribe BORRAR', h('input', { name: 'word', autocomplete: 'off' })),
     h('div', { class: 'foot' }, h('button', { type: 'button', class: 'btn', onclick: close }, 'Cancelar'), h('button', { class: 'btn danger' }, 'Borrar la agenda'))));
 }
 function passDialog() {
   if (!canSeal) return open('Contraseña', h('p', {}, 'Este navegador no permite cifrar aquí. Abre la agenda desde su página web para poder usar contraseña.'), h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: close }, 'Cerrar')));
+  const rec = vault && recoveryFor(vault.salt);
   if (vault) return open('Contraseña',
     h('p', {}, 'Tu agenda está cifrada en este navegador. ' + (keeping() ? 'La sesión se mantiene en este dispositivo hasta el ' + new Intl.DateTimeFormat('es', { dateStyle: 'long', timeStyle: 'short' }).format(Number(stored(SESSION))) + ' o hasta que pulses Bloquear.' : 'Se bloquea al cerrarla, al pulsar Bloquear y tras 10 minutos sin usarla.')),
     h('div', { class: 'sect' }, h('h3', {}, 'Mantener la sesión'), h('p', { class: 'muted small' }, 'No te pedirá la contraseña durante ' + KEEPDAYS + ' días, pero quien use este dispositivo desbloqueado podrá ver tu agenda.'),
       keeping() ? h('button', { class: 'btn', onclick: () => { endSession(); lastUse = Date.now(); passDialog(); toast('Volverá a pedir la contraseña.'); } }, 'Dejar de mantenerla')
         : h('button', { class: 'btn', onclick: async () => { const y = await startSession(); if (!state) return; if (y) passDialog(); toast(y ? 'Sesión mantenida ' + KEEPDAYS + ' días.' : 'Este navegador no permite mantener la sesión.'); } }, 'Mantenerla ' + KEEPDAYS + ' días')),
+    h('div', { class: 'sect' }, h('h3', {}, 'Código de recuperación'), h('p', { class: 'muted small' }, rec ? 'Tienes un código creado el ' + new Intl.DateTimeFormat('es', { dateStyle: 'long' }).format(rec.at || Date.now()) + '. Si no lo guardaste, crea otro.' : 'Todavía no tienes. Sin él, si olvidas la contraseña pierdes tus datos.'),
+      h('button', { class: 'btn' + (rec ? '' : ' main'), onclick: codeDialog }, rec ? 'Crear otro código' : 'Crear código')),
     h('div', { class: 'sect' }, h('button', { class: 'btn', onclick: () => newPassDialog(true) }, 'Cambiar contraseña'), h('button', { class: 'btn danger', onclick: dropPassDialog }, 'Quitar contraseña')),
     h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: close }, 'Cerrar')));
   newPassDialog(false);
@@ -1064,19 +1261,17 @@ function newPassDialog(changing) {
   const broken = !changing && stored(KEY + '.dañado');
   open(changing ? 'Cambiar contraseña' : 'Poner contraseña', form(async el => {
     const bad = newPassError(el); if (bad) return bad;
-    if (!changing && !el.ok.checked) return 'Marca la casilla para confirmar que lo has entendido.';
     const m = (changing && await checkCurrent(el.old.value)) || await setPassword(el.p1.value); if (m) return m;
-    close(); render(); toast(changing ? 'Contraseña cambiada.' : 'Contraseña puesta. Tu agenda ya está cifrada.');
+    render(); await showNewCode(el.p1.value, changing ? 'Contraseña cambiada' : 'Contraseña puesta');
   },
     !changing && h('p', {}, 'Tus datos se guardarán cifrados en este navegador y hará falta esta contraseña para verlos. Las copias que exportes también irán cifradas.'),
     changing && passInput('old', 'current-password', 'Contraseña actual'),
     passInput('p1', 'new-password', changing ? 'Contraseña nueva' : 'Contraseña'),
     h('p', { class: 'muted small' }, 'Mínimo ' + MINPASS + ' caracteres. Lo más seguro y fácil de recordar son varias palabras sueltas.'),
     passInput('p2', 'new-password', 'Repite la contraseña'), showPass(),
-    h('p', { class: 'warn' }, h('b', {}, 'Si la olvidas, pierdes tus datos. '), 'No se puede recuperar ni restablecer. Apúntala en un lugar seguro.'),
-    h('p', { class: 'muted small' }, changing ? 'Las copias que ya exportaste se abren con la contraseña que tenías entonces.' : 'Las copias que ya exportaste siguen sin cifrar: bórralas y exporta una nueva.'),
+    h('p', { class: 'warn' }, h('b', {}, 'Después verás un código de recuperación. '), (changing ? 'El anterior dejará de servir. ' : '') + 'Guárdalo: si olvidas la contraseña y tampoco tienes el código, pierdes tus datos.'),
+    h('p', { class: 'muted small' }, changing ? 'Las copias que ya exportaste se abren con la contraseña o el código que tenías entonces.' : 'Las copias que ya exportaste siguen sin cifrar: bórralas y exporta una nueva.'),
     broken && h('p', { class: 'small' }, 'Este navegador guarda además unos datos dañados sin cifrar, que se borrarán. ', h('button', { type: 'button', class: 'link', onclick: () => download(broken, 'agenda-datos-dañados.json') }, 'Descargarlos antes')),
-    !changing && h('label', { style: { display: 'flex', gap: '9px', 'align-items': 'center' } }, h('input', { type: 'checkbox', name: 'ok' }), 'Entiendo que no se puede recuperar'),
     foot(null, changing ? 'Cambiar' : 'Poner contraseña')));
 }
 function dropPassDialog() {
@@ -1087,13 +1282,13 @@ function dropPassDialog() {
 }
 
 /* ---------- copia de seguridad ---------- */
-function download(text, name) {
-  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' })), a = h('a', { href: url, download: name });
+function download(text, name, type = 'application/json') {
+  const url = URL.createObjectURL(new Blob([text], { type })), a = h('a', { href: url, download: name });
   document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 async function exportCopy() {
   const now = Date.now(), sealed = !!vault, text = JSON.stringify({ ...state, lastExport: now }, null, 2);
-  let out; try { out = sealed ? await seal(vault, text) : text; } catch { toast('No se pudo cifrar la copia. No se ha exportado nada.'); return; }
+  let out; try { const v = vault; out = sealed ? JSON.stringify({ ...JSON.parse(await seal(v, text)), rec: recoveryFor(v.salt) || undefined }) : text; } catch { toast('No se pudo cifrar la copia. No se ha exportado nada.'); return; }
   if (!state) return;
   download(out, 'agenda-copia-' + (sealed ? 'cifrada-' : '') + today() + '.json');
   state.lastExport = now; save(); render(); close(); toast('Copia exportada. Búscala en tus descargas.');
@@ -1111,15 +1306,15 @@ function backupDialog() {
   } });
   open('Copia de seguridad',
     h('p', {}, 'Tus datos se guardan solos en este navegador. Si borras sus datos de navegación o cambias de equipo, solo podrás recuperarlos con una copia.'),
-    h('div', { class: 'sect' }, h('h3', {}, 'Exportar'), h('p', { class: 'muted small' }, state.lastExport ? 'Última copia: ' + new Intl.DateTimeFormat('es', { dateStyle: 'long', timeStyle: 'short' }).format(state.lastExport) : 'Todavía no has hecho ninguna copia.'), h('p', { class: 'muted small' }, vault ? 'La copia irá cifrada: para abrirla hará falta tu contraseña de ahora.' : 'La copia irá sin cifrar: quien tenga el archivo podrá leerla. Pon una contraseña para cifrarla.'), h('button', { class: 'btn main', onclick: exportCopy }, 'Exportar copia')),
+    h('div', { class: 'sect' }, h('h3', {}, 'Exportar'), h('p', { class: 'muted small' }, state.lastExport ? 'Última copia: ' + new Intl.DateTimeFormat('es', { dateStyle: 'long', timeStyle: 'short' }).format(state.lastExport) : 'Todavía no has hecho ninguna copia.'), h('p', { class: 'muted small' }, vault ? 'La copia irá cifrada: para abrirla hará falta tu contraseña de ahora' + (recoveryFor(vault.salt) ? ' o tu código de recuperación.' : '.') : 'La copia irá sin cifrar: quien tenga el archivo podrá leerla. Pon una contraseña para cifrarla.'), h('button', { class: 'btn main', onclick: exportCopy }, 'Exportar copia')),
     h('div', { class: 'sect' }, h('h3', {}, 'Importar'), h('p', { class: 'muted small' }, 'Elige un archivo exportado antes. Verás qué contiene antes de aplicarlo.'), file, err),
     h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: close }, 'Cerrar')));
 }
 function askCopyPass(sealed) {
   open('Copia cifrada', form(async el => {
-    const got = await openWith(el.pass.value, sealed); if (!got) return 'No se pudo abrir. Revisa la contraseña; si es correcta, el archivo está dañado.';
+    const got = await openWith(el.pass.value, sealed) || await openWithCode(el.pass.value, sealed.rec, sealed); if (!got) return 'No se pudo abrir. Revisa la contraseña o el código; si es correcta, el archivo está dañado.';
     if (state) confirmImport(clean(JSON.parse(got.text)));
-  }, h('p', {}, 'Escribe la contraseña que tenía la agenda cuando exportaste esta copia.'), passInput('pass', 'current-password', 'Contraseña de la copia'), showPass(), foot(null, 'Abrir copia')));
+  }, h('p', {}, 'Escribe la contraseña que tenía la agenda cuando exportaste esta copia, o su código de recuperación.'), passInput('pass', 'current-password', 'Contraseña o código de la copia'), showPass(), foot(null, 'Abrir copia')));
 }
 function confirmImport({ data, bad }) {
   const n = (x, a, b) => x + ' ' + (x === 1 ? a : b), line = s => [n(s.events.length, 'horario', 'horarios'), n(s.tasks.length, 'tarea', 'tareas'), n(s.moves.length, 'movimiento', 'movimientos'), n(s.goals.length, 'objetivo', 'objetivos'), n(s.workouts.length, 'entrenamiento', 'entrenamientos')].join(', ');
@@ -1128,15 +1323,17 @@ function confirmImport({ data, bad }) {
     h('p', { class: 'muted small', style: { margin: '12px 0' } }, 'Reemplazar deja solo lo de la copia. Combinar añade lo que te falta y no toca lo que ya tienes.'),
     h('div', { class: 'foot' }, h('button', { class: 'btn', onclick: close }, 'Cancelar'),
       h('button', { class: 'btn', onclick: () => { close(); change(() => { merge(state, data); }, 'Copia combinada'); } }, 'Combinar'),
-      h('button', { class: 'btn main', onclick: () => { close(); change(() => state = data, 'Copia importada'); } }, 'Reemplazar')));
+      h('button', { class: 'btn main', onclick: () => { close(); change(() => { data.name = state.name || data.name; state = data; }, 'Copia importada'); } }, 'Reemplazar')));
 }
 
 /* ---------- arranque ---------- */
-/* Una pestaña abierta con una versión anterior guarda sin objetivos ni gimnasio: se recuperan de esta. */
+/* Una pestaña abierta con una versión anterior guarda sin objetivos, gimnasio ni nombre: se recuperan de esta. */
 function keepNew(text, before) {
-  if (!before || !state || 'goals' in JSON.parse(text)) return;
-  if (!before.goals.length && !before.workouts.length && !before.gymDraft) return;
-  state.goals = before.goals; state.workouts = before.workouts; state.gymDraft = before.gymDraft; save();
+  if (!before || !state) return;
+  const t = JSON.parse(text); let lost = false;
+  if (!('goals' in t) && (before.goals.length || before.workouts.length || before.gymDraft)) { state.goals = before.goals; state.workouts = before.workouts; state.gymDraft = before.gymDraft; lost = true; }
+  if (!('name' in t) && before.name != null) { state.name = before.name; lost = true; }
+  if (lost) save();
 }
 let lastUse = Date.now();
 boot();
