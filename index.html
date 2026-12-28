@@ -683,6 +683,7 @@ const isNow = () => view === 'dia' ? cur === today() : view === 'semana' ? monda
 function banner() { $('#banner').textContent = problem; $('#banner').hidden = !problem; }
 function render() {
   if (!state || gate) return;
+  if (incoming) setTimeout(offerList);
   look(view);
   const key = view + (view === 'dia' || view === 'semana'), sc = $('.scroll'), fin = $('.fin'), top = sc?.scrollTop, left = sc?.scrollLeft, ftop = fin?.scrollTop;
   const fk = document.activeElement?.dataset?.k, draft = $('[name=q]')?.value;
@@ -854,7 +855,7 @@ function fixedCard(ym) {
           return h('tr', { class: !c && 'muted' }, h('td', {}, h('button', { class: 'rowb', 'data-k': 'f' + f.id, onclick: () => fixedDialog(f) }, f.title), h('div', { class: 'small muted' }, why(f))),
             h('td', { class: 'hide-s' }, FIJOS[f.type]), h('td', { class: 'r' }, c ? SIGN[f.type] + money(c) : '–')); })))]
       : h('p', { class: 'empty' }, 'Apunta una vez el sueldo, la letra del coche o el gimnasio y contarán solos cada mes.'),
-    h('div', { class: 'opts', style: { 'margin-top': '14px' } }, h('button', { class: 'btn', 'data-k': 'fa', onclick: () => fixedDialog() }, 'Añadir fijo'), h('button', { class: 'btn', 'data-k': 'fl', onclick: fixedListDialog }, 'Pegar una lista')));
+    h('div', { class: 'opts', style: { 'margin-top': '14px' } }, h('button', { class: 'btn', 'data-k': 'fa', onclick: () => fixedDialog() }, 'Añadir fijo'), h('button', { class: 'btn', 'data-k': 'fl', onclick: () => fixedListDialog() }, 'Pegar una lista')));
 }
 function tip(ev, text) {
   const t = $('#tip'), r = ev.currentTarget.getBoundingClientRect(); t.textContent = text; t.hidden = false;
@@ -954,7 +955,7 @@ function setsText(sets) {
 }
 const byDate = () => state.workouts.map((w, i) => [w, i]).sort((a, b) => a[0].date.localeCompare(b[0].date) || a[1] - b[1]).map(x => x[0]);
 /* Una entrada por entrenamiento en el que aparece el ejercicio, de más antiguo a más nuevo. */
-function history(key, skip) {
+function pastSets(key, skip) {
   return byDate().filter(w => w.id !== skip).map(w => ({ date: w.date, sets: w.items.filter(x => exKey(x.ex) === key).flatMap(x => x.sets) })).filter(x => x.sets.length)
     .map(x => ({ ...x, kg: Math.max(...x.sets.map(s => s.kg)), reps: Math.max(...x.sets.map(s => s.reps)) }));
 }
@@ -984,7 +985,7 @@ function gymView() {
 function progressCard() {
   const used = usedExercises(), key = used.has(chosenEx) ? chosenEx : used.keys().next().value;
   if (!key) return h('section', { class: 'sheet pad' }, tit('linea', 'Progreso'), h('p', { class: 'empty' }, 'Aquí verás cómo mejoras en cada ejercicio.'));
-  const all = history(key), kg = all.some(x => x.kg > 0), val = x => kg ? x.kg : x.reps, show = v => plain(v) + (kg ? ' kg' : ' rep.');
+  const all = pastSets(key), kg = all.some(x => x.kg > 0), val = x => kg ? x.kg : x.reps, show = v => plain(v) + (kg ? ' kg' : ' rep.');
   const pts = all.slice(-12), best = all.reduce((m, x) => val(x) > val(m) ? x : m), day = d => fmt(d, { day: 'numeric', month: 'short', year: '2-digit' });
   const vs = pts.map(val), hi = Math.max(...vs), lo = Math.min(...vs), room = (hi - lo) * .15 || Math.max(1, hi * .1), top = hi + room, low = Math.max(0, lo - room);
   const x = i => pts.length === 1 ? 50 : i / (pts.length - 1) * 100, y = v => (1 - (v - low) / (top - low)) * 100;
@@ -1024,7 +1025,7 @@ function workoutDialog(w, from) {
   function exBox(x) {
     const last = h('p', { class: 'small muted' }), rows = h('div', { class: 'rows' }, x.sets.map(setRow));
     const name = h('input', { name: 'ex', list: 'exs', value: x.ex, maxlength: 80, autocomplete: 'off', placeholder: 'Ejercicio', 'aria-label': 'Ejercicio', oninput: () => hint() });
-    const hint = () => { const l = name.value.trim() && history(exKey(name.value), w?.id).at(-1); last.textContent = l ? 'La última vez: ' + setsText(l.sets) : ''; last.hidden = !l; };
+    const hint = () => { const l = name.value.trim() && pastSets(exKey(name.value), w?.id).at(-1); last.textContent = l ? 'La última vez: ' + setsText(l.sets) : ''; last.hidden = !l; };
     const b = h('div', { class: 'ex' }, h('div', { class: 'quick' }, name, h('button', { type: 'button', class: 'btn', onclick: () => { b.remove(); keep(); } }, 'Quitar')), last,
       h('div', { class: 'cols small muted', 'aria-hidden': 'true', style: { 'margin-top': '8px' } }, h('span'), h('span', {}, 'Kilos'), h('span', {}, 'Repeticiones')), rows,
       h('button', { type: 'button', class: 'link small', onclick: () => { const p = rows.lastElementChild, g = n => p ? p.querySelector('[name=' + n + ']').value : ''; rows.append(setRow({ kg: g('kg'), reps: g('reps') })); number(b); keep(); rows.lastElementChild.querySelector('[name=reps]').focus(); } }, 'Añadir serie'));
@@ -1331,7 +1332,22 @@ function readFixed(line) {
   const t = flat(title), type = /^ahorros?\b/.test(t) ? 'ahorro' : m[2] === '+' ? 'ingreso' : 'gasto';
   return { title, type, cents, months: months.sort((a, b) => a - b), cat: type === 'ahorro' ? 'Ahorro general' : type === 'ingreso' ? 'Sueldo' : (GUESS.find(([re]) => re.test(t)) || [0, 'Otros'])[1] };
 }
-function fixedListDialog() {
+/* Lista que llega en un enlace (#fijos=…). Solo se propone: no se añade nada hasta confirmarlo. Lo que va tras # no se envía al servidor. */
+let incoming = '', offered = null;
+function takeLink() {
+  const m = location.hash.match(/^#fijos=(.+)$/); if (!m) return;
+  try { incoming = decodeURIComponent(m[1]).slice(0, 4000); } catch {}
+  try { history.replaceState(null, '', location.pathname + location.search); } catch {}
+}
+function offerList() {
+  if (!incoming || !state || gate || dlg.open) return;
+  cur = today(); go('dinero'); fixedListDialog(incoming);
+}
+/* En iPhone, la agenda abierta desde el icono guarda sus datos aparte de Safari, y los enlaces se abren en Safari. */
+const iconNote = text => /iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone && h('div', { class: 'small muted' },
+  h('p', {}, '¿Abres tu agenda desde el icono de la pantalla de inicio? Entonces no la añadas aquí: copia la lista, abre el icono y ve a Gastos, «Pegar una lista».'),
+  h('button', { type: 'button', class: 'link', onclick: async ev => { const b = ev.target; try { await navigator.clipboard.writeText(text); b.textContent = 'Lista copiada'; } catch { b.textContent = 'No se pudo copiar'; } } }, 'Copiar lista'));
+function fixedListDialog(link) {
   const ym = cur.slice(0, 7), mon = fmt(cur, { month: 'long', year: 'numeric' }), out = h('div', { 'aria-live': 'polite', class: 'small' });
   const read = text => {
     const have = new Set(state.fixed.filter(f => !f.until || f.until >= ym).map(f => f.type + flat(f.title))), add = [], bad = [], dup = [];
@@ -1345,14 +1361,26 @@ function fixedListDialog() {
       twice.length > 0 && h('p', { class: 'err' }, 'En ' + mon + ' ya hay un movimiento con el mismo importe que ' + twice.map(v => v.title).join(', ') + '. Si es lo mismo, bórralo para no contarlo dos veces.'),
       bad.length > 0 && h('p', { class: 'err' }, 'No se entiende: ' + bad.join(' / '))].filter(Boolean));
   } });
-  open('Pegar una lista', form(() => {
+  const boxF = fld('Lista', box), f = form(() => {
     const { add, bad, dup } = read(box.value);
     if (bad.length) return 'Corrige o borra las líneas que no se entienden.';
     if (!add.length) return dup.length ? 'Ya tienes todo lo de esta lista.' : 'Escribe al menos una línea.';
     close(); change(() => state.fixed.push(...add.map(v => ({ id: uid(), ...v, from: ym, until: '', over: {} }))), add.length === 1 ? 'Fijo añadido' : add.length + ' fijos añadidos');
-  }, h('p', { class: 'small muted' }, 'Uno por línea: concepto e importe. Pon + delante del importe si es un ingreso y los meses al final si no es de todos. Se suma a lo que ya tienes y cuenta desde ' + mon + '.'),
-    fld('Lista', box), out, foot(null, 'Añadir')));
-  box.focus();
+  }, h('p', { class: 'small muted' }, link ? 'Se suma a lo que ya tienes, sin borrar nada, y cuenta desde ' + mon + '.' : 'Uno por línea: concepto e importe. Pon + delante del importe si es un ingreso y los meses al final si no es de todos. Se suma a lo que ya tienes y cuenta desde ' + mon + '.'),
+    boxF, out, link && iconNote(link), foot(null, 'Añadir'));
+  const put = text => { box.value = text; box.dispatchEvent(new Event('input')); };
+  if (link) {
+    const { add, bad, dup } = read(link);
+    if (!add.length && !bad.length) { incoming = ''; toast(dup.length ? 'Ya tienes todo lo de esta lista.' : 'El enlace no trae ninguna lista.'); return; }
+    put(link); boxF.hidden = !bad.length; offered = f; open('Añadir a tus fijos', f); return;
+  }
+  /* Si lo copiado ya es una lista, se pone sola. El navegador puede pedir permiso para leerlo. */
+  const copied = navigator.clipboard?.readText ? navigator.clipboard.readText().catch(() => '') : Promise.resolve('');
+  open('Pegar una lista', f);
+  copied.then(text => {
+    if (!dlg.contains(f) || !dlg.open || box.value) return;
+    const { add, bad, dup } = read(text.slice(0, 4000)); if (!bad.length && add.length + dup.length) put(text.slice(0, 4000)); else box.focus();
+  });
 }
 function budgetDialog() {
   const ym = cur.slice(0, 7), b = budgetFor(ym);
@@ -1413,7 +1441,7 @@ function signupScreen() {
     },
       userInput(state.name || ''), passInput('p1', 'new-password', 'Contraseña'), h('p', { class: 'muted small' }, 'Mínimo ' + MINPASS + ' caracteres.'), passInput('p2', 'new-password', 'Repite la contraseña'), showPass(), keepBox(),
       h('button', { class: 'btn main' }, 'Crear usuario')),
-    h('div', { class: 'lockend' }, h('button', { class: 'link', onclick: () => {
+    incoming && iconNote(incoming), h('div', { class: 'lockend' }, h('button', { class: 'link', onclick: () => {
       try { localStorage.setItem(NOUSER, '1'); } catch {}
       const user = $('main [name=user]').value.trim().slice(0, 40); gate = false; lastKey = '';
       change(() => state.name = user || state.name || '');
@@ -1564,7 +1592,7 @@ function keepNew(text, before) {
   if (lost) save();
 }
 let lastUse = Date.now();
-boot();
+takeLink(); boot();
 addEventListener('storage', async ev => {
   if (ev.key === SESSION && !ev.newValue) { if (vault) lock(); return; }   // se bloqueó en otra pestaña
   if (ev.key === VAULT) {
@@ -1583,7 +1611,11 @@ const idle = () => { if (vault && !keeping() && (stored(SESSION) != null || Date
 for (const t of ['pointerdown', 'keydown', 'wheel', 'touchmove']) addEventListener(t, () => { if (!idle()) lastUse = Date.now(); }, { passive: true, capture: true });
 addEventListener('focus', idle); document.addEventListener('visibilitychange', idle); setInterval(idle, 15000);
 addEventListener('beforeunload', ev => { if (writing) ev.preventDefault(); });
-dlg.addEventListener('close', () => { if (pending) { pending = false; render(); } });
+dlg.addEventListener('close', () => {
+  if (pending) { pending = false; render(); }
+  if (offered && dlg.contains(offered)) { offered = null; incoming = ''; } else offerList();
+});
+addEventListener('hashchange', () => { takeLink(); offerList(); });
 let seen = today();
 setInterval(() => {   // mueve la línea de la hora y cambia de día a medianoche
   const t = today(); if (t !== seen) { if (cur === seen) cur = t; seen = t; }
