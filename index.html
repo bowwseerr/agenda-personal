@@ -1332,10 +1332,23 @@ function readFixed(line) {
   const t = flat(title), type = /^ahorros?\b/.test(t) ? 'ahorro' : m[2] === '+' ? 'ingreso' : 'gasto';
   return { title, type, cents, months: months.sort((a, b) => a - b), cat: type === 'ahorro' ? 'Ahorro general' : type === 'ingreso' ? 'Sueldo' : (GUESS.find(([re]) => re.test(t)) || [0, 'Otros'])[1] };
 }
-/* Lista que llega en un enlace (#fijos=…). Solo se propone: no se añade nada hasta confirmarlo. Lo que va tras # no se envía al servidor. */
+/* Una línea que empieza por fecha es un horario («5/1/2027 9:00-14:00 Trabajo») o un movimiento suelto («5/1/2027 Farmacia 12,50»). */
+function readLine(line) {
+  const m = line.match(/^\s*(?:(\d{4})-(\d\d?)-(\d\d?)|(\d\d?)\/(\d\d?)\/(\d{4}))\s+(.+)$/);
+  if (!m) { const v = readFixed(line); return v && { into: 'fixed', v }; }
+  const date = m[1] ? m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0') : m[6] + '-' + m[5].padStart(2, '0') + '-' + m[4].padStart(2, '0'); if (!okDate(date)) return null;
+  const t = m[7].match(/^(\d\d?:\d\d)\s*[-–]\s*(\d\d?:\d\d)\s+(.*\S)/);
+  if (t) {
+    const start = t[1].padStart(5, '0'), end = t[2].padStart(5, '0'), title = t[3].slice(0, 200); if (!okTime(start) || !okTime(end) || start === end) return null;
+    return { into: 'events', v: { title, date, start, end, cat: /trabajo|turno/.test(flat(title)) ? 'trabajo' : 'otros', notes: '', rep: 'no', days: [], until: '', skip: [] } };
+  }
+  const f = readFixed(m[7]); if (!f || f.months.length) return null;
+  return { into: 'moves', v: { type: f.type, cents: f.cents, cat: f.type === 'ingreso' && !/sueldo|nomina|paga/.test(flat(f.title)) ? 'Otros' : f.cat, date, note: /^(gasto|ingreso|ahorro)$/.test(flat(f.title)) ? '' : f.title } };
+}
+/* Lista que llega en un enlace (#lista=…, o #fijos=… en los primeros). Solo se propone: no se añade nada hasta confirmarlo. Lo que va tras # no se envía al servidor. */
 let incoming = '', offered = null;
 function takeLink() {
-  const m = location.hash.match(/^#fijos=(.+)$/); if (!m) return;
+  const m = location.hash.match(/^#(?:lista|fijos)=(.+)$/); if (!m) return;
   try { incoming = decodeURIComponent(m[1]).slice(0, 4000); } catch {}
   try { history.replaceState(null, '', location.pathname + location.search); } catch {}
 }
@@ -1349,30 +1362,37 @@ const iconNote = text => /iPhone|iPad/.test(navigator.userAgent) && !navigator.s
   h('button', { type: 'button', class: 'link', onclick: async ev => { const b = ev.target; try { await navigator.clipboard.writeText(text); b.textContent = 'Lista copiada'; } catch { b.textContent = 'No se pudo copiar'; } } }, 'Copiar lista'));
 function fixedListDialog(link) {
   const ym = cur.slice(0, 7), mon = fmt(cur, { month: 'long', year: 'numeric' }), out = h('div', { 'aria-live': 'polite', class: 'small' });
+  const day = d => fmt(d, { weekday: 'short', day: 'numeric', month: 'short' }), nameOf = x => x.into === 'events' ? x.v.title + ' (' + day(x.v.date) + ')' : x.into === 'moves' ? (x.v.note || TIPOS[x.v.type]) + ' (' + day(x.v.date) + ')' : x.v.title;
+  const key = ({ into, v }) => into === 'events' ? [v.date, v.start, v.end].join() : into === 'moves' ? [v.date, v.type, v.cents].join() : v.type + flat(v.title);
+  const has = ({ into, v }) => into === 'events' ? state.events.some(e => e.start === v.start && e.end === v.end && occurs(e, v.date)) : into === 'moves' ? state.moves.some(m => m.date === v.date && m.type === v.type && m.cents === v.cents) : state.fixed.some(f => (!f.until || f.until >= ym) && f.type === v.type && flat(f.title) === flat(v.title));
   const read = text => {
-    const have = new Set(state.fixed.filter(f => !f.until || f.until >= ym).map(f => f.type + flat(f.title))), add = [], bad = [], dup = [];
-    for (const line of text.split('\n')) if (line.trim()) { const v = readFixed(line), k = v && v.type + flat(v.title); if (!v) bad.push(line.trim()); else if (have.has(k)) dup.push(v.title); else { have.add(k); add.push(v); } }
+    const seen = new Set(), add = [], bad = [], dup = [];
+    for (const line of text.split('\n')) if (line.trim()) { const x = readLine(line); if (!x) bad.push(line.trim()); else if (has(x) || seen.has(key(x))) dup.push(nameOf(x)); else { seen.add(key(x)); add.push(x); } }
     return { add, bad, dup };
   };
+  const row = ({ into, v }) => into === 'events' ? [v.title, day(v.date), v.start + ' – ' + v.end] : [into === 'moves' ? v.note || v.cat : v.title, FIJOS[v.type] + ' · ' + (into === 'moves' ? day(v.date) : v.months.length ? monthNames(v.months) : 'cada mes'), SIGN[v.type] + money(v.cents)];
+  const clash = v => segments(v.date).some(g => g.s < (v.end > v.start ? mins(v.end) : 1440) && g.f > mins(v.start));
   const box = h('textarea', { name: 'list', rows: 9, placeholder: 'Sueldo +1200\nPaga extra +1200 julio y diciembre\nAlquiler 500\nAhorro 100', autocomplete: 'off', spellcheck: 'false', oninput: () => {
-    const { add, bad, dup } = read(box.value), twice = add.filter(v => (!v.months.length || v.months.includes(Number(ym.slice(5)))) && state.moves.some(m => m.type === v.type && m.cents === v.cents && m.date.startsWith(ym)));
-    out.replaceChildren(...[add.length > 0 && h('ul', { class: 'tl' }, add.map(v => h('li', {}, h('span', { style: { flex: 1 } }, v.title, h('span', { class: 'muted' }, ' · ' + FIJOS[v.type] + (v.months.length ? ' · ' + monthNames(v.months) : ' · cada mes'))), h('b', { class: 'num' }, SIGN[v.type] + money(v.cents))))),
+    const { add, bad, dup } = read(box.value), twice = add.filter(({ into, v }) => into === 'fixed' && (!v.months.length || v.months.includes(Number(ym.slice(5)))) && state.moves.some(m => m.type === v.type && m.cents === v.cents && m.date.startsWith(ym))), over = add.filter(x => x.into === 'events' && clash(x.v));
+    out.replaceChildren(...[add.length > 0 && h('ul', { class: 'tl' }, add.map(row).map(([a, b, c]) => h('li', {}, h('span', { style: { flex: 1 } }, a, h('span', { class: 'muted' }, ' · ' + b)), h('b', { class: 'num', style: { 'white-space': 'nowrap' } }, c)))),
       dup.length > 0 && h('p', { class: 'muted' }, 'Ya los tienes y no se repetirán: ' + dup.join(', ') + '.'),
-      twice.length > 0 && h('p', { class: 'err' }, 'En ' + mon + ' ya hay un movimiento con el mismo importe que ' + twice.map(v => v.title).join(', ') + '. Si es lo mismo, bórralo para no contarlo dos veces.'),
+      over.length > 0 && h('p', { class: 'err' }, 'Coincide con otro horario que ya tienes: ' + over.map(nameOf).join(', ') + '. Se añadirá igualmente.'),
+      twice.length > 0 && h('p', { class: 'err' }, 'En ' + mon + ' ya hay un movimiento con el mismo importe que ' + twice.map(nameOf).join(', ') + '. Si es lo mismo, bórralo para no contarlo dos veces.'),
       bad.length > 0 && h('p', { class: 'err' }, 'No se entiende: ' + bad.join(' / '))].filter(Boolean));
   } });
   const boxF = fld('Lista', box), f = form(() => {
     const { add, bad, dup } = read(box.value);
     if (bad.length) return 'Corrige o borra las líneas que no se entienden.';
     if (!add.length) return dup.length ? 'Ya tienes todo lo de esta lista.' : 'Escribe al menos una línea.';
-    close(); change(() => state.fixed.push(...add.map(v => ({ id: uid(), ...v, from: ym, until: '', over: {} }))), add.length === 1 ? 'Fijo añadido' : add.length + ' fijos añadidos');
-  }, h('p', { class: 'small muted' }, link ? 'Se suma a lo que ya tienes, sin borrar nada, y cuenta desde ' + mon + '.' : 'Uno por línea: concepto e importe. Pon + delante del importe si es un ingreso y los meses al final si no es de todos. Se suma a lo que ya tienes y cuenta desde ' + mon + '.'),
+    close(); if (add.every(x => x.into === 'events')) go('semana', add[0].v.date);
+    change(() => { for (const { into, v } of add) state[into].push(into === 'fixed' ? { id: uid(), ...v, from: ym, until: '', over: {} } : { id: uid(), ...v }); }, add.length === 1 ? 'Añadido' : add.length + ' anotaciones añadidas');
+  }, h('p', { class: 'small muted' }, link ? 'Se suma a lo que ya tienes, sin borrar nada. Lo que se repite cuenta desde ' + mon + '.' : 'Uno por línea: concepto e importe. Pon + delante del importe si es un ingreso y los meses al final si no es de todos. También vale un horario («5/1/2027 9:00-14:00 Trabajo») o un gasto suelto («5/1/2027 Farmacia 12,50»). Se suma a lo que ya tienes y cuenta desde ' + mon + '.'),
     boxF, out, link && iconNote(link), foot(null, 'Añadir'));
   const put = text => { box.value = text; box.dispatchEvent(new Event('input')); };
   if (link) {
     const { add, bad, dup } = read(link);
     if (!add.length && !bad.length) { incoming = ''; toast(dup.length ? 'Ya tienes todo lo de esta lista.' : 'El enlace no trae ninguna lista.'); return; }
-    put(link); boxF.hidden = !bad.length; offered = f; open('Añadir a tus fijos', f); return;
+    put(link); boxF.hidden = !bad.length; offered = f; open('Añadir a tu agenda', f); return;
   }
   /* Si lo copiado ya es una lista, se pone sola. El navegador puede pedir permiso para leerlo. */
   const copied = navigator.clipboard?.readText ? navigator.clipboard.readText().catch(() => '') : Promise.resolve('');
